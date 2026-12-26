@@ -41,3 +41,15 @@ cc_binary(
     srcs = ["initramfs_builder.c"],
     copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
 )
+
+cc_binary(
+    name = "kconfig_splitter",
+    srcs = ["kconfig_splitter.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)
+
+cc_binary(
+    name = "qemu_boot_runner",
+    srcs = ["qemu_boot_runner.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)

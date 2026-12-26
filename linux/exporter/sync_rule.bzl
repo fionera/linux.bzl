@@ -235,6 +235,7 @@ def _linux_kernel_sync_impl(ctx):
             "out_package": ctx.attr.out_package,
             "sync_label": str(ctx.label),
             "stub_cc": ctx.attr.stub_cc,
+            "split_kconfig": ctx.attr.split_kconfig,
             "host_tools": host_tools_dict,
             "configs": configs_dict,
         }),
@@ -294,6 +295,7 @@ _linux_kernel_sync = rule(
         "source_repo": attr.string(mandatory = True),
         "out_package": attr.string(mandatory = True),
         "stub_cc": attr.bool(default = True),
+        "split_kconfig": attr.bool(default = True),
         "config_specs": attr.label_list(providers = [_KernelSyncConfigInfo], mandatory = True),
         "_sync_launcher": attr.label(
             default = Label("//linux/tools:sync_launcher"),
@@ -356,6 +358,7 @@ def linux_kernel_sync(
         out_package,
         configs,
         stub_cc = True,
+        split_kconfig = True,
         **kwargs):
     """Declares a zero-shell runnable `bazel run //...:name` Kbuild static graph exporter."""
     spec_labels = []
@@ -396,5 +399,6 @@ def linux_kernel_sync(
         out_package = out_package,
         source_repo = source_repo,
         stub_cc = stub_cc,
+        split_kconfig = split_kconfig,
         **kwargs
     )

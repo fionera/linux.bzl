@@ -187,6 +187,142 @@ static void test_initramfs_builder_determinism(const char *builder, const char *
     printf("PASS: test_initramfs_builder_determinism (%zu bytes, 100%% order-independent)\n", l1);
 }
 
+
+static void test_kconfig_splitter_and_fixdep_pruning(
+    const char *splitter, const char *cc_runner, const char *bash_bin, const char *tmpdir) {
+    char work[PATH_MAX], ac_in[PATH_MAX], man[PATH_MAX], split_dir[PATH_MAX];
+    char objtree[PATH_MAX], src_c[PATH_MAX], used_h[PATH_MAX], frags_f[PATH_MAX];
+    char fake_cc[PATH_MAX], out_o[PATH_MAX], depf[PATH_MAX], unused_out[PATH_MAX];
+    snprintf(work, sizeof(work), "%s/kcfg_split_test", tmpdir);
+    mkdir(work, 0755);
+    snprintf(ac_in, sizeof(ac_in), "%s/autoconf.h", work);
+    snprintf(man, sizeof(man), "%s/manifest.txt", work);
+    snprintf(split_dir, sizeof(split_dir), "%s/split", work);
+    snprintf(objtree, sizeof(objtree), "%s/obj", work);
+    mkdir(objtree, 0755);
+    snprintf(src_c, sizeof(src_c), "%s/unit.c", work);
+    snprintf(used_h, sizeof(used_h), "%s/used_hdr.h", work);
+    snprintf(frags_f, sizeof(frags_f), "%s/frags.txt", work);
+    snprintf(fake_cc, sizeof(fake_cc), "%s/fake_cc.sh", work);
+    snprintf(out_o, sizeof(out_o), "%s/sub/unit.o", objtree);
+    snprintf(depf, sizeof(depf), "%s/sub/unit.o.d", objtree);
+    snprintf(unused_out, sizeof(unused_out), "%s/sub/unit.o.unused", objtree);
+
+    FILE *f = fopen(ac_in, "wb"); assert(f);
+    fputs("/* auto */\n#define CONFIG_FOO 1\n#define CONFIG_MOD_MODULE 1\n#define CONFIG_DEAD 1\n#define CONFIG_IGNORED 1\n", f);
+    fclose(f);
+
+    f = fopen(man, "wb"); assert(f);
+    fputs("cg_used FOO MOD\ncg_dead DEAD\n", f);
+    fclose(f);
+
+    char *sargv[] = { (char *)splitter, "--autoconf", ac_in, "--manifest", man, "--out-dir", split_dir, NULL };
+    assert(run_cmd(sargv) == 0);
+
+    char p_pre[PATH_MAX], p_used[PATH_MAX], p_dead[PATH_MAX];
+    snprintf(p_pre, sizeof(p_pre), "%s/_preamble.h", split_dir);
+    snprintf(p_used, sizeof(p_used), "%s/cg_used.h", split_dir);
+    snprintf(p_dead, sizeof(p_dead), "%s/cg_dead.h", split_dir);
+
+    /* Verify splitter routed CONFIG_FOO & CONFIG_MOD_MODULE into cg_used.h and omitted CONFIG_IGNORED */
+    size_t ulen = 0;
+    char *u_txt = read_all(p_used, &ulen);
+    assert(strstr(u_txt, "/* @RL_SYMS: FOO MOD */") != NULL);
+    assert(strstr(u_txt, "#define CONFIG_FOO 1") != NULL);
+    assert(strstr(u_txt, "#define CONFIG_MOD_MODULE 1") != NULL);
+    assert(strstr(u_txt, "CONFIG_DEAD") == NULL);
+    assert(strstr(u_txt, "CONFIG_IGNORED") == NULL);
+    free(u_txt);
+
+    f = fopen(src_c, "wb"); assert(f);
+    fputs("#ifdef CONFIG_FOO\nint x = 1;\n#endif\n", f);
+    fclose(f);
+    f = fopen(used_h, "wb"); assert(f);
+    fputs("#if IS_ENABLED(CONFIG_MOD)\nextern int m;\n#endif\n", f);
+    fclose(f);
+
+    f = fopen(frags_f, "wb"); assert(f);
+    fprintf(f, "%s\n%s\n%s\n", p_pre, p_used, p_dead);
+    fclose(f);
+
+    /* Fake CC checks synthesized autoconf.h exists at ./.ac/sub/unit.o/generated/autoconf.h and writes -MMD depfile */
+    f = fopen(fake_cc, "wb"); assert(f);
+    fprintf(f,
+        "#!%s\n"
+        "set -e\n"
+        "test -f ./.ac/sub/unit.o/generated/autoconf.h\n"
+        "[[ \"$(< ./.ac/sub/unit.o/generated/autoconf.h)\" == *CONFIG_FOO* ]]\n"
+        "printf 'sub/unit.o: %s %s ./.ac/sub/unit.o/generated/autoconf.h\\n' > sub/unit.o.d\n"
+        "printf 'OBJ' > sub/unit.o\n",
+        bash_bin, src_c, used_h);
+    fclose(f);
+    chmod(fake_cc, 0755);
+
+    char *cargv[] = {
+        (char *)cc_runner,
+        "--cc", fake_cc,
+        "--out", out_o,
+        "--out-rel", "sub/unit.o",
+        "--depfile", depf,
+        "--unused-out", unused_out,
+        "--autoconf-dir", "./.ac/sub/unit.o",
+        "--config-frags-file", frags_f,
+        "--", "-I./include", "-c", src_c, NULL,
+    };
+    assert(run_cmd(cargv) == 0);
+
+    /* Verify synthesized scratch autoconf.h was cleaned up */
+    char scratch[PATH_MAX];
+    snprintf(scratch, sizeof(scratch), "%s/.ac/sub/unit.o/generated/autoconf.h", objtree);
+    assert(access(scratch, F_OK) != 0);
+
+    /* Verify fixdep pruned cg_dead.h into unused_inputs_list while retaining _preamble.h and cg_used.h! */
+    char *un_txt = read_all(unused_out, &ulen);
+    assert(strstr(un_txt, "cg_dead.h") != NULL);
+    assert(strstr(un_txt, "cg_used.h") == NULL);
+    assert(strstr(un_txt, "_preamble.h") == NULL);
+    free(un_txt);
+    printf("PASS: test_kconfig_splitter_and_fixdep_pruning\n");
+}
+
+static void test_qemu_boot_runner_markers_and_timeout(
+    const char *boot_runner, const char *bash_bin, const char *tmpdir) {
+    char mock_q[PATH_MAX];
+    snprintf(mock_q, sizeof(mock_q), "%s/mock_qemu.sh", tmpdir);
+    FILE *f = fopen(mock_q, "wb"); assert(f);
+    fprintf(f, "#!%s\necho 'Linux version 6.12.123'\necho 'RULES_LINUX_BOOT_OK'\n", bash_bin);
+    fclose(f);
+    chmod(mock_q, 0755);
+
+    /* 1. PASS: all expected serial markers match */
+    char *ok_argv[] = {
+        (char *)boot_runner, "--qemu", mock_q, "--timeout", "5",
+        "--expect", "Linux version 6.12", "--expect", "RULES_LINUX_BOOT_OK", NULL,
+    };
+    assert(run_cmd(ok_argv) == 0);
+
+    /* 2. FAIL: missing expected marker */
+    char *miss_argv[] = {
+        (char *)boot_runner, "--qemu", mock_q, "--timeout", "5",
+        "--expect", "NONEXISTENT_MARKER", NULL,
+    };
+    assert(run_cmd(miss_argv) != 0);
+
+    /* 3. FAIL + clean kill: timeout watchdog */
+    char hang_q[PATH_MAX];
+    snprintf(hang_q, sizeof(hang_q), "%s/hang_qemu.sh", tmpdir);
+    f = fopen(hang_q, "wb"); assert(f);
+    fprintf(f, "#!%s\necho 'booting...'\nwhile true; do :; done\n", bash_bin);
+    fclose(f);
+    chmod(hang_q, 0755);
+    char *to_argv[] = {
+        (char *)boot_runner, "--qemu", hang_q, "--timeout", "1",
+        "--expect", "NEVER_PRINTED", NULL,
+    };
+    assert(run_cmd(to_argv) != 0);
+    printf("PASS: test_qemu_boot_runner_markers_and_timeout\n");
+}
+
 int main(void) {
     char tmpdir[] = "/tmp/rl_runner_test_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
@@ -195,12 +331,16 @@ int main(void) {
     const char *exec_runner = "linux/tools/kbuild_exec_runner";
     const char *cc_runner = "linux/tools/kbuild_cc_runner";
     const char *initramfs_builder = "linux/tools/initramfs_builder";
+    const char *kconfig_splitter = "linux/tools/kconfig_splitter";
+    const char *qemu_boot_runner = "linux/tools/qemu_boot_runner";
     const char *bash_bin = "../+linux_tools+rules_linux_bash/bash";
     const char *toybox = "../+linux_tools+rules_linux_toybox/toybox";
     if (access(exec_runner, X_OK) != 0) {
         exec_runner = "bazel-bin/linux/tools/kbuild_exec_runner";
         cc_runner = "bazel-bin/linux/tools/kbuild_cc_runner";
         initramfs_builder = "bazel-bin/linux/tools/initramfs_builder";
+        kconfig_splitter = "bazel-bin/linux/tools/kconfig_splitter";
+        qemu_boot_runner = "bazel-bin/linux/tools/qemu_boot_runner";
         bash_bin = "bazel-bin/external/+linux_tools+rules_linux_bash/bash";
         toybox = "bazel-bin/external/+linux_tools+rules_linux_toybox/toybox";
     }
@@ -208,6 +348,11 @@ int main(void) {
     test_exec_runner_sha256_gate(exec_runner, toybox, tmpdir);
     test_cc_runner_apfs_restore_and_rustc_depinfo(cc_runner, bash_bin, tmpdir);
     test_initramfs_builder_determinism(initramfs_builder, tmpdir);
+    char cwd[PATH_MAX], abs_bash[PATH_MAX];
+    assert(getcwd(cwd, sizeof(cwd)) != NULL);
+    snprintf(abs_bash, sizeof(abs_bash), "%s/%s", cwd, bash_bin);
+    test_kconfig_splitter_and_fixdep_pruning(kconfig_splitter, cc_runner, abs_bash, tmpdir);
+    test_qemu_boot_runner_markers_and_timeout(qemu_boot_runner, abs_bash, tmpdir);
     printf("ALL RUNNER TESTS PASSED!\n");
     return 0;
 }

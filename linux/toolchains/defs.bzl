@@ -330,3 +330,39 @@ linux_rust_toolchain = rule(
     },
     doc = "Registers a Rust-for-Linux toolchain (rustc + rust-src + bindgen + libclang).",
 )
+
+LinuxQemuToolchainInfo = provider(
+    doc = "Optional QEMU system emulator toolchain for zero-shell linux_boot_test.",
+    fields = {
+        "qemu_system": "File: qemu-system-<arch> executable.",
+        "arch": "str: target architecture ('x86_64', 'arm64', 'arm', 'riscv64').",
+        "extra_args": "list[str]: default extra QEMU flags.",
+        "all_files": "depset[File]: QEMU binary, BIOS/firmware, and runfiles.",
+    },
+)
+
+def _linux_qemu_toolchain_impl(ctx):
+    all_files = depset(
+        direct = [ctx.executable.qemu_system],
+        transitive = [
+            ctx.attr.qemu_system[DefaultInfo].default_runfiles.files,
+        ] + [t[DefaultInfo].files for t in ctx.attr.data],
+    )
+    info = LinuxQemuToolchainInfo(
+        qemu_system = ctx.executable.qemu_system,
+        arch = ctx.attr.arch,
+        extra_args = list(ctx.attr.extra_args),
+        all_files = all_files,
+    )
+    return [platform_common.ToolchainInfo(qemu_info = info)]
+
+linux_qemu_toolchain = rule(
+    implementation = _linux_qemu_toolchain_impl,
+    attrs = {
+        "qemu_system": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "arch": attr.string(default = "x86_64"),
+        "extra_args": attr.string_list(default = []),
+        "data": attr.label_list(allow_files = True, cfg = "exec", default = []),
+    },
+    doc = "Registers a QEMU system emulator toolchain for zero-shell linux_boot_test.",
+)

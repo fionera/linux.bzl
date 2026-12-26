@@ -3,7 +3,7 @@
 import os
 import posixpath
 import re
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, FrozenSet, List, Optional, Set, Tuple
 
 _RE_INCLUDE = re.compile(r'^\s*#\s*(include|include_next)\s*([<"])([^>"]+)[>"]', re.MULTILINE)
 _RE_INCBIN = re.compile(r'\.(?:incbin|include)\s+"([^"]+)"')
@@ -12,6 +12,19 @@ _RE_MACRO_INCLUDE = re.compile(r'^\s*#\s*include\s+(CONFIG_[A-Z0-9_]+)\b', re.MU
 _RE_AUTOCONF_STR = re.compile(r'^#define\s+(CONFIG_[A-Z0-9_]+)\s+"([^"]+)"', re.MULTILINE)
 _RE_TRACE_PATH = re.compile(r'^\s*#\s*define\s+TRACE_INCLUDE_PATH\s+(.+)$', re.MULTILINE)
 _RE_TRACE_FILE = re.compile(r'^\s*#\s*define\s+TRACE_INCLUDE_FILE\s+(.+)$', re.MULTILINE)
+_RE_CONFIG_SYM = re.compile(r'(?<![A-Za-z0-9_])CONFIG_([A-Za-z0-9_]+)')
+
+
+def extract_config_syms_from_text(text: str) -> Set[str]:
+    """Exact Linux scripts/basic/fixdep.c CONFIG_* identifier extraction (strips _MODULE)."""
+    syms: Set[str] = set()
+    for m in _RE_CONFIG_SYM.finditer(text):
+        sym = m.group(1)
+        if len(sym) > 7 and sym.endswith("_MODULE"):
+            sym = sym[:-7]
+        if sym:
+            syms.add(sym)
+    return syms
 
 _DTC_PREFIX_MAP = {
     "dt-bindings": "include/dt-bindings",
@@ -78,10 +91,10 @@ class IncludeScanner:
             except OSError:
                 pass
 
-        # Cache: abs_path -> (includes, incbins, trace_hdrs)
-        self._file_cache: Dict[str, Tuple[List[Tuple[str, str, str]], List[str], List[str]]] = {}
+        # Cache: abs_path -> (includes, incbins, trace_hdrs, config_syms)
+        self._file_cache: Dict[str, Tuple[List[Tuple[str, str, str]], List[str], List[str], FrozenSet[str]]] = {}
 
-    def _parse_file(self, abs_path: str) -> Tuple[List[Tuple[str, str, str]], List[str], List[str]]:
+    def _parse_file(self, abs_path: str) -> Tuple[List[Tuple[str, str, str]], List[str], List[str], FrozenSet[str]]:
         cached = self._file_cache.get(abs_path)
         if cached is not None:
             return cached
@@ -90,7 +103,7 @@ class IncludeScanner:
                 raw = f.read()
             text = raw.decode("utf-8", errors="ignore")
         except OSError:
-            res = ([], [], [])
+            res = ([], [], [], frozenset())
             self._file_cache[abs_path] = res
             return res
 
@@ -120,7 +133,8 @@ class IncludeScanner:
                 else:
                     trace_hdrs.append(tfile)
 
-        res = (includes, incbins, trace_hdrs)
+        cfg_syms = frozenset() if abs_path.endswith("generated/autoconf.h") else frozenset(extract_config_syms_from_text(text))
+        res = (includes, incbins, trace_hdrs, cfg_syms)
         self._file_cache[abs_path] = res
         return res
 
@@ -260,7 +274,7 @@ class IncludeScanner:
         while queue:
             cur_tree, cur_rel, cur_idx = queue.pop()
             abs_p = os.path.join(self.srctree if cur_tree == "src" else self.objtree, cur_rel)
-            includes, incbins, trace_hdrs = self._parse_file(abs_p)
+            includes, incbins, trace_hdrs, _ = self._parse_file(abs_p)
             cur_dir = posixpath.dirname(cur_rel) or "."
 
             for ib in incbins:
@@ -356,6 +370,36 @@ class IncludeScanner:
             gen_hdrs.discard(_norm(src_rel))
 
         return src_hdrs, gen_hdrs, src_incbins, gen_incbins
+
+    def collect_config_syms(
+        self,
+        src_tree: str,
+        src_rel: str,
+        flags: List[str],
+        src_hdrs: List[str],
+        gen_hdrs: List[str],
+        src_incbins: List[str],
+        gen_incbins: List[str],
+    ) -> Set[str]:
+        """Returns union of all fixdep CONFIG_* symbols referenced by src, headers, incbins, and flags."""
+        syms: Set[str] = set()
+        for fl in flags:
+            if "CONFIG_" in fl:
+                syms.update(extract_config_syms_from_text(fl))
+        src_abs = os.path.join(self.srctree if src_tree == "src" else self.objtree, src_rel)
+        syms.update(self._parse_file(src_abs)[3])
+        for h in src_hdrs:
+            syms.update(self._parse_file(os.path.join(self.srctree, h))[3])
+        for h in gen_hdrs:
+            if not h.endswith("generated/autoconf.h"):
+                syms.update(self._parse_file(os.path.join(self.objtree, h))[3])
+        for ib in src_incbins:
+            if ib.endswith((".S", ".s", ".h", ".c")):
+                syms.update(self._parse_file(os.path.join(self.srctree, ib))[3])
+        for ib in gen_incbins:
+            if ib.endswith((".S", ".s", ".h", ".c")) and not ib.endswith("generated/autoconf.h"):
+                syms.update(self._parse_file(os.path.join(self.objtree, ib))[3])
+        return syms
 
 
 _RE_RUST_MOD = re.compile(r'(?:#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;')

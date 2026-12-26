@@ -20,7 +20,29 @@ cc_test(
         "//linux/tools:initramfs_builder",
         "//linux/tools:kbuild_cc_runner",
         "//linux/tools:kbuild_exec_runner",
+        "//linux/tools:kconfig_splitter",
+        "//linux/tools:qemu_boot_runner",
         "@rules_linux_bash//:bash",
         "@rules_linux_toybox//:toybox",
+    ],
+)
+
+cc_test(
+    name = "artifact_verify_test",
+    srcs = ["artifact_verify_test.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+    args = [
+        "--bzimage", "$(rootpath //examples/x86_64/kernel_6_12:bzImage)",
+        "--vmlinux-btf", "$(rootpath //examples/phase3/kernel_6_12:vmlinux)",
+        "--signed-ko", "$(rootpath //examples/phase3:ext_mod_a_6_12_signed)",
+        "--initramfs", "$(rootpath //examples/x86_64/packaging:initramfs_6_12_raw)",
+        "--modules-tree", "$(rootpath //examples/phase3:modules_tree_p3_6_12)",
+    ],
+    data = [
+        "//examples/phase3:ext_mod_a_6_12_signed",
+        "//examples/phase3:modules_tree_p3_6_12",
+        "//examples/phase3/kernel_6_12:vmlinux",
+        "//examples/x86_64/kernel_6_12:bzImage",
+        "//examples/x86_64/packaging:initramfs_6_12_raw",
     ],
 )

@@ -96,6 +96,9 @@ def _linux_kbuild_module_impl(ctx):
     # Populate prepared KDIR via symlinks to Bazel-built kernel artifacts
     seen_krel = {}
     for f in sorted(all_kdir_files, key = lambda x: x.path):
+        if f.is_directory:
+            recipe_lines.append('cp -rsf "$RL_EXECROOT/' + f.path + '/." "$KDIR/" 2>/dev/null || cp -a "$RL_EXECROOT/' + f.path + '/." "$KDIR/"')
+            continue
         rel = strip_obj_prefix(f.path, sdk.objtree_root)
         if rel.startswith("..") or rel in seen_krel:
             continue

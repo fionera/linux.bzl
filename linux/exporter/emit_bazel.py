@@ -74,6 +74,8 @@ def emit_unified_package(
     irs: Dict[str, Dict[str, Any]],
     source_repo: str,
     sync_label: str,
+    split_kconfig: bool = True,
+    max_config_groups: int = 1536,
 ) -> Tuple[str, str]:
     """Merges 1..N config IRs into deterministic (BUILD.bazel, graph_data.bzl) contents."""
     cfg_names = sorted(irs.keys())
@@ -205,6 +207,71 @@ def emit_unified_package(
         return [f":_{g}" for g in sorted(used_groups)], [src_label(h) for h in direct]
 
     # -----------------------------------------------------------------------
+    # Lossless Factoring 3: CONFIG_GROUPS (fixdep-style per-symbol autoconf.h split)
+    # -----------------------------------------------------------------------
+    config_groups: Dict[str, List[str]] = {}
+    sym_to_cgroup: Dict[str, str] = {}
+    exact_config_groups = True
+    if split_kconfig:
+        sym_occ: Dict[str, List[int]] = {}
+        tu_idx = 0
+        for cname in cfg_names:
+            for t in sorted(irs[cname]["nodes"].keys()):
+                nd = irs[cname]["nodes"][t]
+                if nd["kind"] == "cc_object" and "include/generated/autoconf.h" in nd.get("gen_deps", []):
+                    for sym in nd.get("config_syms", []):
+                        sym_occ.setdefault(sym, []).append(tu_idx)
+                    tu_idx += 1
+        sig_to_syms: Dict[Tuple[int, ...], List[str]] = {}
+        for sym, idxs in sorted(sym_occ.items()):
+            sig_to_syms.setdefault(tuple(idxs), []).append(sym)
+        ordered_cclasses = sorted(
+            sig_to_syms.items(),
+            key=lambda kv: (-len(kv[0]) * len(kv[1]), kv[1][0]),
+        )
+        if len(ordered_cclasses) <= max_config_groups:
+            for _sig, slist in ordered_cclasses:
+                gid = f"cg_{len(config_groups):04d}"
+                config_groups[gid] = sorted(slist)
+                for sym in slist:
+                    sym_to_cgroup[sym] = gid
+        else:
+            exact_config_groups = False
+            exact_limit = max(1, max_config_groups - 256)
+            tail_buckets = max(1, max_config_groups - exact_limit)
+            for _sig, slist in ordered_cclasses[:exact_limit]:
+                gid = f"cg_{len(config_groups):04d}"
+                config_groups[gid] = sorted(slist)
+                for sym in slist:
+                    sym_to_cgroup[sym] = gid
+            bucket_lists: Dict[int, List[str]] = {}
+            for _sig, slist in ordered_cclasses[exact_limit:]:
+                for sym in slist:
+                    b = int(hashlib.sha256(sym.encode("utf-8")).hexdigest()[:8], 16) % tail_buckets
+                    bucket_lists.setdefault(b, []).append(sym)
+            for b in sorted(bucket_lists.keys()):
+                gid = f"cg_{len(config_groups):04d}"
+                slist = sorted(bucket_lists[b])
+                config_groups[gid] = slist
+                for sym in slist:
+                    sym_to_cgroup[sym] = gid
+
+    use_split_kconfig = bool(split_kconfig and config_groups)
+
+    def factor_configs(syms_list: List[str]) -> List[str]:
+        """Returns exact sorted CONFIG_GROUPS labels covering syms_list (verified losslessly)."""
+        symset = set(syms_list)
+        used_cgs = sorted({sym_to_cgroup[s] for s in symset if s in sym_to_cgroup})
+        recon = set()
+        for g in used_cgs:
+            recon.update(config_groups[g])
+        if exact_config_groups:
+            assert recon == symset, f"Lossless CONFIG_GROUP reconstruction failed: diff={recon ^ symset}"
+        else:
+            assert symset.issubset(recon), f"CONFIG_GROUP missing symbols: {symset - recon}"
+        return [":__preamble"] + [f":_{g}" for g in used_cgs]
+
+    # -----------------------------------------------------------------------
     # Build graph_data.bzl & BUILD.bazel
     # -----------------------------------------------------------------------
     # First pre-intern all flag groups
@@ -238,6 +305,14 @@ def emit_unified_package(
     gd_lines.append("}")
     gd_lines.append("")
 
+    if use_split_kconfig:
+        gd_lines.append("CONFIG_GROUPS = {")
+        for gid in sorted(config_groups.keys()):
+            syms_s = ", ".join(f'"{x}"' for x in config_groups[gid])
+            gd_lines.append(f'    "{gid}": [{syms_s}],')
+        gd_lines.append("}")
+        gd_lines.append("")
+
     # Build BUILD.bazel
     b_lines: List[str] = [
         f'# Auto-generated static Linux kernel build graph (DO NOT EDIT — run `bazel run {sync_label}`).',
@@ -245,12 +320,13 @@ def emit_unified_package(
         'load("@rules_linux//linux/private:cc_object.bzl", "kernel_cc_object")',
         'load("@rules_linux//linux/private:gen_action.bzl", "kernel_gen_action")',
         'load("@rules_linux//linux/private:kconfig.bzl", "kernel_kconfig")',
+        'load("@rules_linux//linux/private:kconfig_split.bzl", "kernel_kconfig_split")',
         'load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")',
         'load("@rules_linux//linux/private:packaging.bzl", "linux_uapi_headers")',
         'load("@rules_linux//linux/private:rust_crate.bzl", "kernel_rust_crate")',
         'load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")',
         'load("@rules_linux//linux/private:symver.bzl", "kernel_symver")',
-        'load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")',
+        'load(":graph_data.bzl", "CONFIG_GROUPS", "FLAG_GROUPS", "HDR_GROUPS")' if use_split_kconfig else 'load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")',
         "",
         'package(default_visibility = ["//visibility:public"])',
         "",
@@ -282,6 +358,14 @@ def emit_unified_package(
     b_lines.append(")")
     for rel, og in sorted(_KCONFIG_OUTPUT_GROUPS.items()):
         b_lines.append(f'filegroup(name = "_kconfig_{og}", srcs = [":_kconfig"], output_group = "{og}")')
+    if use_split_kconfig:
+        b_lines.append("kernel_kconfig_split(")
+        b_lines.append('    name = "_kconfig_split",')
+        b_lines.append('    autoconf_h = ":_kconfig_autoconf_h",')
+        b_lines.append('    groups = CONFIG_GROUPS,')
+        b_lines.append(")")
+        b_lines.append('filegroup(name = "__preamble", srcs = [":_kconfig_split"], output_group = "_preamble")')
+        b_lines.append("[filegroup(name = '_' + k, srcs = [':_kconfig_split'], output_group = k) for k in CONFIG_GROUPS.keys()]")
     b_lines.append("")
 
     # Emit grouped secondary output filegroups (System.map, .vmlinux.export.c, *.mod.c, etc.)
@@ -309,6 +393,8 @@ def emit_unified_package(
             copts_exprs: Dict[str, str] = {}
             hdrs_exprs: Dict[str, str] = {}
             gen_exprs: Dict[str, str] = {}
+            symver_gen_exprs: Dict[str, str] = {}
+            cfg_exprs: Dict[str, str] = {}
             ib_exprs: Dict[str, str] = {}
             apfs_exprs: Dict[str, str] = {}
 
@@ -328,7 +414,14 @@ def emit_unified_package(
                     copts_exprs[c] = f'FLAG_GROUPS["{gid}"]'
                 g_lbls, d_lbls = factor_hdrs(nd["src_hdrs"])
                 hdrs_exprs[c] = _format_list(g_lbls + d_lbls, "    ")
-                gen_exprs[c] = _format_list([obj_dep_label(g) for g in nd["gen_deps"]], "    ")
+                symver_gen_exprs[c] = _format_list([obj_dep_label(g) for g in nd["gen_deps"]], "    ")
+                if use_split_kconfig and "include/generated/autoconf.h" in nd["gen_deps"]:
+                    cc_gdeps = [g for g in nd["gen_deps"] if g != "include/generated/autoconf.h"]
+                    gen_exprs[c] = _format_list([obj_dep_label(g) for g in cc_gdeps], "    ")
+                    cfg_exprs[c] = _format_list(factor_configs(nd.get("config_syms", [])), "    ")
+                else:
+                    gen_exprs[c] = symver_gen_exprs[c]
+                    cfg_exprs[c] = "[]"
                 ib_lbls = [src_label(x) for x in nd["src_incbins"]] + [obj_dep_label(x) for x in nd["gen_incbins"]]
                 ib_exprs[c] = _format_list(ib_lbls, "    ")
                 apfs_exprs[c] = _format_dict(nd.get("apfs_restores", {}), "    ")
@@ -336,7 +429,11 @@ def emit_unified_package(
             b_lines.append("kernel_cc_object(")
             b_lines.append(f'    name = "{cc_tname}",')
             b_lines.append(f'    copts = {_emit_select_expr(copts_exprs, cfg_metas, single_cfg)},')
+            cfg_s = _emit_select_expr(cfg_exprs, cfg_metas, single_cfg)
+            if cfg_s != "[]":
+                b_lines.append(f'    config_deps = {cfg_s},')
             gen_s = _emit_select_expr(gen_exprs, cfg_metas, single_cfg)
+            symver_gen_s = _emit_select_expr(symver_gen_exprs, cfg_metas, single_cfg)
             if gen_s != "[]":
                 b_lines.append(f'    gen_deps = {gen_s},')
             hdr_s = _emit_select_expr(hdrs_exprs, cfg_metas, single_cfg)
@@ -382,15 +479,15 @@ def emit_unified_package(
                 if is_asm_sv and sample.get("symver_raw_cmd"):
                     esc_cc = sample["symver_raw_cmd"].replace("\\", "\\\\").replace('"', '\\"')
                     b_lines.append(f'    custom_cmd = "{esc_cc}",')
-                    if gen_s != "[]":
-                        b_lines.append(f'    gen_deps = {gen_s},')
+                    if symver_gen_s != "[]":
+                        b_lines.append(f'    gen_deps = {symver_gen_s},')
                     if hdr_s != "[]":
                         b_lines.append(f'    hdrs = {hdr_s},')
                     b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
                 elif sv_mode == "genksyms":
                     b_lines.append(f'    copts = {_emit_select_expr(copts_exprs, cfg_metas, single_cfg)},')
-                    if gen_s != "[]":
-                        b_lines.append(f'    gen_deps = {gen_s},')
+                    if symver_gen_s != "[]":
+                        b_lines.append(f'    gen_deps = {symver_gen_s},')
                     if hdr_s != "[]":
                         b_lines.append(f'    hdrs = {hdr_s},')
                     b_lines.append(f'    src = {_emit_select_expr(src_exprs, cfg_metas, single_cfg)},')

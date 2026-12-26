@@ -1,0 +1,86 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load(
+    "//:linux.bzl",
+    "linux_boot_test",
+    "linux_dynamic_kernel",
+    "linux_initramfs",
+    "linux_kbuild_module",
+    "linux_modules_install",
+    "linux_qemu_toolchain",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+# 1. Dynamic kernel backend (Bazel 10+ map_directory() / Bazel 9 allow_coarse_fallback zero-shell Kbuild)
+#    Exports the EXACT SAME LinuxKernelInfo + KernelSdkInfo contract as static linux_kernel_sync!
+linux_dynamic_kernel(
+    name = "dynamic_kernel_6_12",
+    allow_coarse_fallback = True,
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    fragments = ["//examples/x86_64:base.fragment"],
+    kconfig_conf = "@linux_6_12//:kconfig_conf",
+    kernel_version = "6.12.123",
+    sign_file = "@linux_6_12//:sign_file",
+    source = ["@linux_6_12//:source"],
+    source_headers = ["@linux_6_12//:headers"],
+    srcarch = "x86",
+    srctree_anchor = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+)
+
+# 2. Prove downstream rules consume linux_dynamic_kernel identically to static kernels!
+linux_kbuild_module(
+    name = "dyn_drv",
+    kbuild_dir = "dyn_drv",
+    kernel = ":dynamic_kernel_6_12",
+    outs = ["dyn_drv.ko"],
+    srcs = [
+        "dyn_drv/Kbuild",
+        "dyn_drv/dyn_drv.c",
+    ],
+)
+
+linux_modules_install(
+    name = "dyn_modules_tree",
+    compress = "none",
+    extra_modules = [":dyn_drv"],
+    kernel = ":dynamic_kernel_6_12",
+)
+
+linux_initramfs(
+    name = "dyn_initramfs",
+    compression = "none",
+    modules = ":dyn_modules_tree",
+)
+
+# 3. Zero-shell linux_boot_test + linux_qemu_toolchain verification
+cc_binary(
+    name = "mock_qemu",
+    srcs = ["mock_qemu.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)
+
+linux_qemu_toolchain(
+    name = "mock_qemu_impl",
+    arch = "x86_64",
+    qemu_system = ":mock_qemu",
+)
+
+toolchain(
+    name = "mock_qemu_toolchain",
+    toolchain = ":mock_qemu_impl",
+    toolchain_type = "//linux/toolchains:qemu_toolchain_type",
+)
+
+linux_boot_test(
+    name = "boot_test_6_12",
+    expect_patterns = [
+        "Linux version 6.12.123",
+        "RULES_LINUX_BOOT_OK",
+    ],
+    initramfs = "//examples/x86_64/packaging:initramfs_6_12_raw",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    qemu = ":mock_qemu",
+    timeout_seconds = 15,
+)

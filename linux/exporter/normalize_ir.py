@@ -863,6 +863,12 @@ def normalize_trace(
             node["gen_deps"] = sorted(gen_hdrs)
             node["src_incbins"] = sorted(src_ib)
             node["gen_incbins"] = sorted(gen_ib)
+            node["config_syms"] = sorted(
+                scanner.collect_config_syms(
+                    node["src_tree"], node["src_rel"], node["copts"],
+                    node["src_hdrs"], node["gen_deps"], node["src_incbins"], node["gen_incbins"],
+                )
+            )
             apfs_r = {}
             for cand in [node["src_rel"]] + node["src_hdrs"] + node["src_incbins"]:
                 if cand in apfs_renamed_to_canon:

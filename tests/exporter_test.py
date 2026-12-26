@@ -185,5 +185,99 @@ class ExporterUnitTests(unittest.TestCase):
         self.assertEqual(emit_bazel.sanitize_target_name("fs/configfs/configfs.ko"), "t__fs__configfs__configfs.ko")
 
 
+    def test_fixdep_config_sym_extractor_and_module_stripping(self):
+        sample = (
+            "#ifdef CONFIG_SMP\n"
+            "#if IS_ENABLED(CONFIG_CONFIGFS_FS)\n"
+            "#ifdef CONFIG_EXT4_FS_MODULE\n"
+            "int MY_CONFIG_IGNORED = 1;\n"
+            "int x = CONFIG_HZ;\n"
+        )
+        syms = scan_includes.extract_config_syms_from_text(sample)
+        self.assertIn("SMP", syms)
+        self.assertIn("CONFIGFS_FS", syms)
+        self.assertIn("EXT4_FS", syms)
+        self.assertIn("HZ", syms)
+        self.assertNotIn("EXT4_FS_MODULE", syms)
+        self.assertNotIn("IGNORED", syms)
+
+    def test_emit_unified_package_split_kconfig_and_symver_retention(self):
+        ir = {
+            "meta": {
+                "arch": "x86_64",
+                "srcarch": "x86",
+                "kernel_version": "6.12.123",
+                "compiler": "clang",
+                "variant": "base",
+                "base_config": "allnoconfig",
+                "fragments": ["//k:base.fragment"],
+                "config_sha256": "deadbeef" * 8,
+                "boot_image_rel": "vmlinux",
+            },
+            "aliases": {},
+            "in_tree_kos": [],
+            "in_tree_dtbs": [],
+            "symver_targets": ["init/main.o"],
+            "sdk": {
+                "module_c_flags": ["-O2"],
+                "module_a_flags": ["-O2"],
+                "module_ld_flags": ["-m", "elf_x86_64"],
+                "module_objtool_flags": [],
+                "generated_headers": [],
+                "has_objtool": False,
+                "has_genksyms": True,
+                "modversions_mode": "genksyms",
+            },
+            "nodes": {
+                "init/main.o": {
+                    "kind": "cc_object",
+                    "src_tree": "src",
+                    "src_rel": "init/main.c",
+                    "copts": ["-O2", "-I./include"],
+                    "src_hdrs": [],
+                    "gen_deps": ["include/generated/autoconf.h", "include/generated/bounds.h"],
+                    "src_incbins": [],
+                    "gen_incbins": [],
+                    "config_syms": ["SMP", "PRINTK"],
+                    "symver_mode": "genksyms",
+                    "objtool_args": None,
+                },
+                "mm/util.o": {
+                    "kind": "cc_object",
+                    "src_tree": "src",
+                    "src_rel": "mm/util.c",
+                    "copts": ["-O2", "-I./include"],
+                    "src_hdrs": [],
+                    "gen_deps": ["include/generated/autoconf.h"],
+                    "src_incbins": [],
+                    "gen_incbins": [],
+                    "config_syms": ["SMP", "MMU"],
+                    "objtool_args": None,
+                },
+                "vmlinux": {
+                    "kind": "gen_action",
+                    "cmds": ["true"],
+                    "env": {},
+                    "src_deps": [],
+                    "gen_deps": ["init/main.o", "mm/util.o"],
+                    "out_rels": ["vmlinux", "System.map"],
+                },
+            },
+        }
+        b_split, gd_split = emit_bazel.emit_unified_package({"clang_base": ir}, "linux_6_12", "//k:sync", split_kconfig=True)
+        self.assertIn("CONFIG_GROUPS = {", gd_split)
+        self.assertIn("kernel_kconfig_split(", b_split)
+        self.assertIn("config_deps = [", b_split)
+        # Verify kernel_cc_object dropped monolithic autoconf_h while kernel_symver KEPT it!
+        cc_block = b_split.split('name = "t__init__main.o"')[1].split("kernel_symver(")[0]
+        sv_block = b_split.split('name = "t__init__main.o__symver"')[1].split("kernel_cc_object(")[0]
+        self.assertNotIn(":_kconfig_autoconf_h", cc_block)
+        self.assertIn(":__preamble", cc_block)
+        self.assertIn(":_kconfig_autoconf_h", sv_block)
+
+        b_mono, gd_mono = emit_bazel.emit_unified_package({"clang_base": ir}, "linux_6_12", "//k:sync", split_kconfig=False)
+        self.assertNotIn("CONFIG_GROUPS", gd_mono)
+        self.assertNotIn("kernel_kconfig_split(", b_mono)
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,77 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load(
+    "//:linux.bzl",
+    "kernel_rust_crate",
+    "linux_rust_module",
+    "linux_rust_project",
+    "linux_rust_toolchain",
+)
+load(":rust_sdk_shim.bzl", "rust_sdk_shim")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_binary(
+    name = "mock_rustc",
+    srcs = ["mock_rustc.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)
+
+cc_binary(
+    name = "mock_bindgen",
+    srcs = ["mock_bindgen.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)
+
+linux_rust_toolchain(
+    name = "mock_rust_impl",
+    bindgen = ":mock_bindgen",
+    proc_macro_ext = "so",
+    rust_lib_src_anchor = "rust_src/core/src/lib.rs",
+    rust_lib_src_files = ["rust_src/core/src/lib.rs"],
+    rustc = ":mock_rustc",
+)
+
+toolchain(
+    name = "mock_rust_toolchain",
+    toolchain = ":mock_rust_impl",
+    toolchain_type = "//linux/toolchains:rust_toolchain_type",
+)
+
+# 1. Exercise kernel_rust_crate (dual .o + .rmeta grouped outputs + unused_inputs_list!)
+kernel_rust_crate(
+    name = "mock_kernel_crate",
+    out_rel = "rust/kernel.o",
+    rmeta_rel = "rust/libkernel.rmeta",
+    rustc_flags = ["--edition=2021", "--crate-name=kernel"],
+    src = "rust_hello.rs",
+    srcs = ["helper.rs", "unused_helper.rs"],
+    srctree_anchor = "@linux_6_12//:Makefile",
+)
+
+filegroup(
+    name = "mock_kernel_rmeta",
+    srcs = [":mock_kernel_crate"],
+    output_group = "rust/libkernel.rmeta",
+)
+
+rust_sdk_shim(
+    name = "kernel_with_rust_sdk",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    rmetas = [":mock_kernel_rmeta"],
+)
+
+# 2. Exercise linux_rust_module chained against REAL C ext_mod_a_6_12 (C <-> Rust Module.symvers!)
+linux_rust_module(
+    name = "rust_hello_mod",
+    crate_root = "rust_hello.rs",
+    deps = ["//examples/x86_64/ext_mods:ext_mod_a_6_12"],
+    kernel = ":kernel_with_rust_sdk",
+    srcs = ["rust_hello.rs", "helper.rs", "unused_helper.rs"],
+)
+
+# 3. Exercise linux_rust_project (zero-shell runnable rust-project.json generator!)
+linux_rust_project(
+    name = "rust_project_e2e",
+    kernel = ":kernel_with_rust_sdk",
+    modules = [":rust_hello_mod"],
+)

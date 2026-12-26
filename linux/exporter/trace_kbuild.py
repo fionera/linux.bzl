@@ -604,6 +604,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="rules_linux static graph exporter")
     ap.add_argument("--config", required=True, help="Path to sync_config.json")
     ap.add_argument("--no-stub", action="store_true", help="Disable fast stub-CC mode (compile real objects during trace)")
+    ap.add_argument("--no-split-kconfig", action="store_true", help="Disable fixdep-style per-symbol autoconf.h splitting")
     ap.add_argument("--check", action="store_true", help="Verify generated BUILD.bazel/graph_data.bzl are up to date without writing")
     ap.add_argument("--only", action="append", default=[], help="Export only named config(s)")
     args = ap.parse_args()
@@ -626,10 +627,12 @@ def main() -> int:
         irs[cname] = run_single_config(cname, configs[cname], host_tools, rf_root, ws_root, use_stub_cc)
 
     t_em = time.monotonic()
+    split_kconfig = spec.get("split_kconfig", True) and (not args.no_split_kconfig)
     build_txt, gd_txt = emit_unified_package(
         irs = irs,
         source_repo = spec["source_repo"],
         sync_label = spec["sync_label"],
+        split_kconfig = split_kconfig,
     )
     out_dir = os.path.join(ws_root, spec["out_package"])
     build_path = os.path.join(out_dir, "BUILD.bazel")

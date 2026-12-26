@@ -250,7 +250,7 @@ def _kernel_gen_action_impl(ctx):
             target_cc.all_files,
             exec_cc.all_files,
             host_lib_files,
-        ] + ([rust_info.all_files] if rust_info != None else []) + [t[DefaultInfo].files for t in ctx.attr.extra_tools],
+        ] + ([rust_info.all_files] if (rust_info != None and any([("{{RUSTC}}" in c or "{{BINDGEN}}" in c) for c in ctx.attr.cmds])) else []) + [t[DefaultInfo].files for t in ctx.attr.extra_tools],
     )
 
     run_kwargs = dict(
