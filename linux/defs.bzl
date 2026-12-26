@@ -7,12 +7,21 @@ load("//linux/private:ext_cc_module.bzl", _linux_cc_module = "linux_cc_module")
 load("//linux/private:gen_action.bzl", _kernel_gen_action = "kernel_gen_action")
 load("//linux/private:kconfig.bzl", _kernel_kconfig = "kernel_kconfig")
 load("//linux/private:objtool.bzl", _kernel_objtool = "kernel_objtool")
+load(
+    "//linux/private:packaging.bzl",
+    _linux_initramfs = "linux_initramfs",
+    _linux_modules_install = "linux_modules_install",
+    _linux_uapi_headers = "linux_uapi_headers",
+)
 load("//linux/private:sdk.bzl", _kernel_sdk = "kernel_sdk")
 load("//linux/repos:source_repo.bzl", _linux_source_repository = "linux_source_repository")
 
 linux_source_repository = _linux_source_repository
 linux_kernel_sync = _linux_kernel_sync
 linux_cc_module = _linux_cc_module
+linux_uapi_headers = _linux_uapi_headers
+linux_modules_install = _linux_modules_install
+linux_initramfs = _linux_initramfs
 kernel_kconfig = _kernel_kconfig
 kernel_cc_object = _kernel_cc_object
 kernel_objtool = _kernel_objtool

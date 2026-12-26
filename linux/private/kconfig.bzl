@@ -81,8 +81,17 @@ def _kernel_kconfig_impl(ctx):
         for fr in frag_rels:
             recipe_lines.append('cat "' + fr + '" >> .seed.config')
         recipe_lines.append('KCONFIG_ALLCONFIG=.seed.config "' + conf_bin_rel + '" --allnoconfig "$srctree/Kconfig"')
-    elif base_cfg == "defconfig":
-        recipe_lines.append('"' + conf_bin_rel + '" --defconfig="$srctree/arch/' + ctx.attr.srcarch + '/configs/x86_64_defconfig" "$srctree/Kconfig"')
+    elif base_cfg == "defconfig" or base_cfg.endswith("_defconfig"):
+        if base_cfg == "defconfig":
+            if ctx.attr.srcarch == "x86":
+                defcfg_name = "x86_64_defconfig"
+            elif ctx.attr.srcarch == "arm":
+                defcfg_name = "multi_v7_defconfig"
+            else:
+                defcfg_name = "defconfig"
+        else:
+            defcfg_name = base_cfg
+        recipe_lines.append('"' + conf_bin_rel + '" --defconfig="$srctree/arch/' + ctx.attr.srcarch + '/configs/' + defcfg_name + '" "$srctree/Kconfig"')
         for fr in frag_rels:
             recipe_lines.append('cat "' + fr + '" >> .config')
         recipe_lines.append('"' + conf_bin_rel + '" --olddefconfig "$srctree/Kconfig"')

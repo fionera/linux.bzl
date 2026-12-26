@@ -1,3 +1,4 @@
+load("//linux/toolchains:cc_adapter.bzl", "resolve_exec_host_cc")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 
 """Modular Bazel toolchain rules and providers for rules_linux."""
@@ -209,4 +210,60 @@ linux_binutils_override = rule(
         "readelf": attr.label(allow_single_file = True, cfg = "exec"),
         "strip": attr.label(allow_single_file = True, cfg = "exec"),
     },
+)
+
+def _kmod_compression_transition_impl(_settings, _attr):
+    return {
+        "@kmod//:zlib": True,
+        "@kmod//:xz": True,
+        "@kmod//:zstd": True,
+    }
+
+_kmod_compression_transition = transition(
+    implementation = _kmod_compression_transition_impl,
+    inputs = [],
+    outputs = [
+        "@kmod//:zlib",
+        "@kmod//:xz",
+        "@kmod//:zstd",
+    ],
+)
+
+def _kmod_depmod_wrapper_impl(ctx):
+    # Preserve basename "depmod" so kmod's multicall argv[0] dispatch works!
+    out = ctx.actions.declare_file(ctx.label.name + "/depmod")
+    ctx.actions.symlink(output = out, target_file = ctx.executable.depmod, is_executable = True)
+    rf = ctx.runfiles(
+        files = [ctx.executable.depmod],
+        transitive_files = ctx.attr.depmod[DefaultInfo].default_runfiles.files,
+    )
+    return [DefaultInfo(executable = out, files = depset([out]), runfiles = rf)]
+
+kmod_depmod_wrapper = rule(
+    implementation = _kmod_depmod_wrapper_impl,
+    cfg = _kmod_compression_transition,
+    executable = True,
+    attrs = {
+        "depmod": attr.label(
+            default = Label("@kmod//:depmod"),
+            executable = True,
+            cfg = "target",
+        ),
+    },
+)
+
+ExecCcInfo = provider(
+    doc = "Resolved HOSTCC/HOSTCXX flags for the execution host (depend on //linux/toolchains:exec_cc with cfg='exec').",
+    fields = {
+        "cc": "struct: output of resolve_exec_host_cc for this rule's target platform (= caller's exec platform).",
+    },
+)
+
+def _linux_exec_cc_impl(ctx):
+    return [ExecCcInfo(cc = resolve_exec_host_cc(ctx))]
+
+linux_exec_cc = rule(
+    implementation = _linux_exec_cc_impl,
+    toolchains = ["@rules_cc//cc:toolchain_type"],
+    fragments = ["cpp"],
 )

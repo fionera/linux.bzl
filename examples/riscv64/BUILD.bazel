@@ -1,0 +1,22 @@
+load("//:linux.bzl", "linux_kernel_sync")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["base.fragment"])
+
+linux_kernel_sync(
+    name = "sync_6_12",
+    configs = {
+        "riscv64_clang_base": {
+            "arch": "riscv64",
+            "platform": "//platforms:linux_riscv64_clang",
+            "base_config": "allnoconfig",
+            "fragments": ["//examples/riscv64:base.fragment"],
+            "targets": ["vmlinux", "modules", "Image", "dtbs"],
+            "variant": "base",
+        },
+    },
+    kernel_version = "6.12.123",
+    out_package = "examples/riscv64/kernel_6_12",
+    source_repo = "linux_6_12",
+)

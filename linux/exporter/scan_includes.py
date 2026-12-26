@@ -1,4 +1,4 @@
-"""Memoized static #include / #include_next / .incbin / TRACE_INCLUDE_* / objtree WRAP scanner."""
+"""Memoized static #include / #include_next / .incbin / DTC /include/ / TRACE_INCLUDE_* scanner."""
 
 import os
 import posixpath
@@ -7,8 +7,26 @@ from typing import Dict, List, Optional, Set, Tuple
 
 _RE_INCLUDE = re.compile(r'^\s*#\s*(include|include_next)\s*([<"])([^>"]+)[>"]', re.MULTILINE)
 _RE_INCBIN = re.compile(r'\.(?:incbin|include)\s+"([^"]+)"')
+_RE_DTC_INCLUDE = re.compile(r'/include/\s*"([^"]+)"')
+_RE_MACRO_INCLUDE = re.compile(r'^\s*#\s*include\s+(CONFIG_[A-Z0-9_]+)\b', re.MULTILINE)
+_RE_AUTOCONF_STR = re.compile(r'^#define\s+(CONFIG_[A-Z0-9_]+)\s+"([^"]+)"', re.MULTILINE)
 _RE_TRACE_PATH = re.compile(r'^\s*#\s*define\s+TRACE_INCLUDE_PATH\s+(.+)$', re.MULTILINE)
 _RE_TRACE_FILE = re.compile(r'^\s*#\s*define\s+TRACE_INCLUDE_FILE\s+(.+)$', re.MULTILINE)
+
+_DTC_PREFIX_MAP = {
+    "dt-bindings": "include/dt-bindings",
+    "arc": "arch/arc/boot/dts",
+    "arm": "arch/arm/boot/dts",
+    "arm64": "arch/arm64/boot/dts",
+    "microblaze": "arch/microblaze/boot/dts",
+    "mips": "arch/mips/boot/dts",
+    "nios2": "arch/nios2/boot/dts",
+    "openrisc": "arch/openrisc/boot/dts",
+    "powerpc": "arch/powerpc/boot/dts",
+    "riscv": "arch/riscv/boot/dts",
+    "sh": "arch/sh/boot/dts",
+    "xtensa": "arch/xtensa/boot/dts",
+}
 
 
 def _norm(p: str) -> str:
@@ -49,7 +67,18 @@ class IncludeScanner:
                 rel = f"{rel_root}/{fn}" if rel_root else fn
                 self.src_files.add(rel)
 
-        # Cache: abs_path -> (includes: list[(kind, delim, name)], incbins: list[str], trace_hdrs: list[str])
+        # Load string-valued CONFIG_* macros from autoconf.h to resolve `#include CONFIG_*` (e.g. ARM uncompress.h)
+        self.autoconf_str_macros: Dict[str, str] = {}
+        ac_h = os.path.join(self.objtree, "include/generated/autoconf.h")
+        if os.path.isfile(ac_h):
+            try:
+                with open(ac_h, "r", encoding="utf-8", errors="ignore") as f:
+                    for m in _RE_AUTOCONF_STR.finditer(f.read()):
+                        self.autoconf_str_macros[m.group(1)] = m.group(2)
+            except OSError:
+                pass
+
+        # Cache: abs_path -> (includes, incbins, trace_hdrs)
         self._file_cache: Dict[str, Tuple[List[Tuple[str, str, str]], List[str], List[str]]] = {}
 
     def _parse_file(self, abs_path: str) -> Tuple[List[Tuple[str, str, str]], List[str], List[str]]:
@@ -66,6 +95,13 @@ class IncludeScanner:
             return res
 
         includes = [(m.group(1), m.group(2), m.group(3)) for m in _RE_INCLUDE.finditer(text)]
+        for m in _RE_DTC_INCLUDE.finditer(text):
+            includes.append(("include", '"', m.group(1)))
+        if self.autoconf_str_macros:
+            for m in _RE_MACRO_INCLUDE.finditer(text):
+                val = self.autoconf_str_macros.get(m.group(1))
+                if val:
+                    includes.append(("include", '"', val))
         incbins = [m.group(1) for m in _RE_INCBIN.finditer(text)]
 
         trace_hdrs: List[str] = []
@@ -74,7 +110,6 @@ class IncludeScanner:
         if tp_m or tf_m:
             tpath = tp_m.group(1).strip().strip('"').strip("'") if tp_m else ""
             tfile = tf_m.group(1).strip().strip('"').strip("'") if tf_m else ""
-            # Strip trailing comments
             tpath = tpath.split("/*")[0].split("//")[0].strip().strip('"')
             tfile = tfile.split("/*")[0].split("//")[0].strip().strip('"')
             if tfile:
@@ -89,8 +124,21 @@ class IncludeScanner:
         self._file_cache[abs_path] = res
         return res
 
+    def _resolve_dtc_prefix(self, rel: str) -> Optional[str]:
+        """Resolves scripts/dtc/include-prefixes/<p>/... or .dtc_inc/<p>/... to real srctree path."""
+        for pref in ("scripts/dtc/include-prefixes/", ".dtc_inc/"):
+            if rel.startswith(pref):
+                rest = rel[len(pref):]
+                parts = rest.split("/", 1)
+                if len(parts) == 2 and parts[0] in _DTC_PREFIX_MAP:
+                    return _norm(_DTC_PREFIX_MAP[parts[0]] + "/" + parts[1])
+        return None
+
     def _exists_src(self, rel: str) -> Optional[str]:
         rel = _norm(rel)
+        dtc_mapped = self._resolve_dtc_prefix(rel)
+        if dtc_mapped:
+            rel = dtc_mapped
         if rel in self.src_files:
             return rel
         renamed = self.apfs_canon_to_renamed.get(rel)
@@ -116,6 +164,8 @@ class IncludeScanner:
             raw = raw.strip()
             if not raw:
                 return None
+            if raw in (".dtc_inc", "./.dtc_inc"):
+                return ("src", "scripts/dtc/include-prefixes")
             if raw.startswith("{{SRCTREE}}/"):
                 return ("src", _norm(raw[len("{{SRCTREE}}/"):]))
             if raw == "{{SRCTREE}}":
@@ -131,13 +181,13 @@ class IncludeScanner:
         i = 0
         while i < len(flags):
             fl = flags[i]
-            if fl in ("-I", "-isystem", "-iquote") and i + 1 < len(flags):
+            if fl in ("-I", "-isystem", "-iquote", "-i") and i + 1 < len(flags):
                 c = classify_dir(flags[i + 1])
                 if c:
                     dirs.append(c)
                 i += 2
                 continue
-            if fl.startswith("-I") and len(fl) > 2:
+            if (fl.startswith("-I") or fl.startswith("-i")) and not fl.startswith(("-isystem", "-iquote", "-include", "-imacros", "-idirafter")) and len(fl) > 2:
                 c = classify_dir(fl[2:])
                 if c:
                     dirs.append(c)
@@ -173,7 +223,7 @@ class IncludeScanner:
         gen_incbins: Set[str] = set()
 
         visited: Set[Tuple[str, str]] = set()
-        queue: List[Tuple[str, str, int]] = []  # (tree, rel, search_idx_start)
+        queue: List[Tuple[str, str, int]] = []
 
         def enqueue(tree: str, rel: str, idx: int = 0) -> None:
             rel = _norm(rel)
@@ -183,10 +233,8 @@ class IncludeScanner:
             visited.add(key)
             queue.append((tree, rel, idx))
 
-        # Seed with main source file
         enqueue(src_tree, src_rel, 0)
 
-        # Seed with -include / -imacros files
         for fi in force_incs:
             if fi.startswith("{{SRCTREE}}/"):
                 r = self._exists_src(fi[len("{{SRCTREE}}/"):])
@@ -209,14 +257,12 @@ class IncludeScanner:
                         src_hdrs.add(sr)
                         enqueue("src", sr, 0)
 
-        # BFS over includes
         while queue:
             cur_tree, cur_rel, cur_idx = queue.pop()
             abs_p = os.path.join(self.srctree if cur_tree == "src" else self.objtree, cur_rel)
             includes, incbins, trace_hdrs = self._parse_file(abs_p)
             cur_dir = posixpath.dirname(cur_rel) or "."
 
-            # Process .incbin / .include directives
             for ib in incbins:
                 cand_rels = [_norm(ib)]
                 if cur_dir != ".":
@@ -237,7 +283,6 @@ class IncludeScanner:
                         matched = True
                         break
                 if not matched:
-                    # Try search dirs for assembler .include
                     for stree, sdir in search_dirs:
                         cr = _norm(f"{sdir}/{ib}" if sdir != "." else ib)
                         if stree == "obj" and self._allowed_gen(cr, consumer_order):
@@ -251,7 +296,6 @@ class IncludeScanner:
                                 enqueue("src", sr, 0)
                                 break
 
-            # Process TRACE_INCLUDE_* headers
             for th in trace_hdrs:
                 cand_list = []
                 if cur_dir != ".":
@@ -268,10 +312,8 @@ class IncludeScanner:
                             src_hdrs.add(sr)
                             enqueue("src", sr, 0)
 
-            # Process #include and #include_next
             for kind, delim, inc_name in includes:
                 if kind == "include" and delim == '"':
-                    # Check relative to including file's directory first (both obj & src)
                     local_rel = _norm(f"{cur_dir}/{inc_name}" if cur_dir != "." else inc_name)
                     if cur_tree == "obj" and self._allowed_gen(local_rel, consumer_order):
                         gen_hdrs.add(local_rel)
@@ -296,7 +338,6 @@ class IncludeScanner:
                             gen_hdrs.add(cand)
                             enqueue("obj", cand, idx)
                             break
-                        # Some Kbuild -I./foo dirs also exist in srctree when building O=
                         sr_fb = self._exists_src(cand)
                         if sr_fb:
                             src_hdrs.add(sr_fb)
@@ -309,7 +350,6 @@ class IncludeScanner:
                             enqueue("src", sr, idx)
                             break
 
-        # Never include the unit's own primary source file in hdrs
         if src_tree == "src":
             src_hdrs.discard(_norm(src_rel))
         else:

@@ -3,10 +3,10 @@
 LinuxKernelInfo = provider(
     doc = "Metadata and primary outputs of a built Linux kernel.",
     fields = {
-        "arch": "Target architecture string (e.g. 'x86_64', 'arm64', 'arm', 'riscv64').",
+        "arch": "Target architecture string (e.g. 'x86_64', 'arm64', 'arm', 'riscv').",
         "srcarch": "Linux Kbuild SRCARCH (e.g. 'x86', 'arm64', 'arm', 'riscv').",
         "version": "Upstream Linux version string (e.g. '6.12.123').",
-        "image": "File: architecture-native boot image (bzImage, Image, zImage, ...).",
+        "image": "File: architecture-native boot image (bzImage, Image, Image.gz, zImage, ...).",
         "vmlinux": "File: linked ELF vmlinux binary.",
         "config": "File: resolved .config.",
         "auto_conf": "File: include/config/auto.conf.",
@@ -81,5 +81,23 @@ KernelModuleInfo = provider(
         "transitive_symvers": "depset[File]: Module.symvers of this module and its module deps.",
         "hdrs": "depset[File]: public headers exported by this module.",
         "includes": "depset[str]: include directories exported by this module.",
+    },
+)
+
+LinuxModulesTreeInfo = provider(
+    doc = "Hermetic /lib/modules/<release>/ TreeArtifact produced by linux_modules_install.",
+    fields = {
+        "tree": "File: TreeArtifact root containing lib/modules/<release>/...",
+        "kernel_release": "File: include/config/kernel.release.",
+        "compress": "str: module compression mode ('none', 'gzip', 'xz', 'zstd').",
+    },
+)
+
+LinuxUapiHeadersInfo = provider(
+    doc = "Sanitized Linux UAPI headers (usr/include) produced by linux_uapi_headers.",
+    fields = {
+        "include_dir": "File: TreeArtifact usr/include directory.",
+        "arch": "str: target Kbuild ARCH.",
+        "srcarch": "str: target Kbuild SRCARCH.",
     },
 )

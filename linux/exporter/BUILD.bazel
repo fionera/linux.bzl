@@ -9,4 +9,7 @@ exports_files([
     "stubs/empty.c",
     "stubs/empty_mod.c",
     "stubs/empty_vmlinux_x86_64.S",
+    "stubs/empty_vmlinux_arm64.S",
+    "stubs/empty_vmlinux_arm.S",
+    "stubs/empty_vmlinux_riscv64.S",
 ])

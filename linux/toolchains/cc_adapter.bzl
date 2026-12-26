@@ -185,9 +185,11 @@ def resolve_target_cc(ctx, cc_toolchain = None, binutils_override = None):
         all_files = depset(transitive = [tc.all_files] + extra_files),
     )
 
-def resolve_exec_host_cc(ctx, exec_group_name = None):
-    """Resolves exec-configuration HOSTCC / HOSTCXX flags for building kernel scripts/ and tools/."""
-    if exec_group_name:
+def resolve_exec_host_cc(ctx, exec_group_name = None, cc_toolchain = None):
+    """Resolves HOSTCC / HOSTCXX flags from a CcToolchainInfo (call from a cfg='exec' rule!)."""
+    if cc_toolchain != None:
+        tc = cc_toolchain
+    elif exec_group_name:
         tc = ctx.exec_groups[exec_group_name].toolchains["@rules_cc//cc:toolchain_type"].cc
     else:
         tc = find_cc_toolchain(ctx)

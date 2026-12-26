@@ -35,3 +35,9 @@ cc_binary(
     srcs = ["sync_launcher.c"],
     copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
 )
+
+cc_binary(
+    name = "initramfs_builder",
+    srcs = ["initramfs_builder.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)

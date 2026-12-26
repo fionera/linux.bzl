@@ -2,6 +2,13 @@ load("//:linux.bzl", "linux_cc_module")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files([
+    "ext_mod_a_helper.c",
+    "ext_mod_a_main.c",
+    "ext_mod_b.c",
+    "include/ext_mod_a.h",
+])
+
 linux_cc_module(
     name = "ext_mod_a_6_12",
     hdrs = ["include/ext_mod_a.h"],

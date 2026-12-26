@@ -21,6 +21,9 @@ _LINUX_HOST_PREFIXES = (
     "scripts/sorttable",
     "arch/x86/tools/relocs",
     "arch/x86/entry/vdso/vdso2c",
+    "arch/arm64/kvm/hyp/nvhe/gen-hyprel",
+    "arch/arm64/kvm/hyp/nvhe/hyp-reloc.S",
+    "arch/arm64/kernel/pi/",
 )
 
 _ELF_LINK_PREFIXES = (
@@ -147,7 +150,16 @@ def _try_parse_cc_compile(
     if not target.endswith(".o"):
         return None
     # Skip hostprogs / tools / vdso / realmode / boot compressed special builds
-    if target.startswith(("tools/", "scripts/", "arch/x86/entry/vdso/", "arch/x86/realmode/rm/")):
+    if target.startswith((
+        "tools/",
+        "scripts/",
+        "arch/x86/entry/vdso/",
+        "arch/x86/realmode/rm/",
+        "arch/arm64/kernel/vdso/",
+        "arch/arm64/kernel/vdso32/",
+        "arch/arm/vdso/",
+        "arch/riscv/kernel/vdso/",
+    )):
         return None
     if len(cleaned_lines) != 1:
         return None
@@ -481,6 +493,10 @@ def normalize_trace(
                 out_rels.append("System.map")
             if os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")) and "arch/x86/boot/compressed/vmlinux.relocs" not in out_rels:
                 out_rels.append("arch/x86/boot/compressed/vmlinux.relocs")
+        if tgt.endswith(".tab.c"):
+            tab_h = tgt[:-2] + ".h"
+            if os.path.exists(os.path.join(objtree, tab_h)) and tab_h not in out_rels:
+                out_rels.append(tab_h)
         if tgt == "Module.symvers":
             if os.path.exists(os.path.join(objtree, ".vmlinux.export.c")):
                 out_rels.append(".vmlinux.export.c")
@@ -533,6 +549,18 @@ def normalize_trace(
                 "done"
             )
             cmds_final = [prep_cmd] + cmds_final
+
+        # Remap srctree scripts/dtc/include-prefixes symlinks into action-local .dtc_inc
+        if any("scripts/dtc/include-prefixes" in c for c in cmds_final):
+            cmds_final = [c.replace("{{SRCTREE}}/scripts/dtc/include-prefixes", ".dtc_inc") for c in cmds_final]
+            dtc_prep = (
+                'mkdir -p .dtc_inc && _RL_SRC="$(cd {{SRCTREE}} && pwd)" && '
+                'ln -sfn "$_RL_SRC/include/dt-bindings" .dtc_inc/dt-bindings && '
+                'ln -sfn "$_RL_SRC/arch/arm/boot/dts" .dtc_inc/arm && '
+                'ln -sfn "$_RL_SRC/arch/arm64/boot/dts" .dtc_inc/arm64 && '
+                'ln -sfn "$_RL_SRC/arch/riscv/boot/dts" .dtc_inc/riscv'
+            )
+            cmds_final = [dtc_prep] + cmds_final
 
         if cwd_rel != ".":
             cmds_final = [f"(cd {shlex.quote(cwd_rel)} && " + " && ".join(cmds_final) + ")"]
@@ -676,13 +704,13 @@ def normalize_trace(
 
             # If recipe compiles a C/S file (e.g., hostprogs, bounds.s, asm-offsets.s, vmlinux.lds, vdso, realmode), scan its includes!
             for c in node["cmds"]:
-                if "{{CC}}" in c or "{{HOSTCC}}" in c:
+                if "{{CC}}" in c or "{{HOSTCC}}" in c or "scripts/dtc/dtc" in c:
                     try:
                         ctoks = shlex.split(c)
                     except ValueError:
                         ctoks = c.split()
                     for ct in ctoks:
-                        if ct.endswith((".c", ".S", ".s", ".lds.S")):
+                        if ct.endswith((".c", ".S", ".s", ".lds.S", ".dts", ".dtsi")):
                             if ct.startswith("{{SRCTREE}}/"):
                                 sr = scanner._exists_src(ct[len("{{SRCTREE}}/"):])
                                 if sr:
@@ -698,10 +726,23 @@ def normalize_trace(
 
             # Special-case link-vmlinux.sh: needs init/version-timestamp.o (built via sub-make inside
             # link-vmlinux.sh, so its trace order is > vmlinux!) + kallsyms/sorttable/relocs/lds
+            srcarch = config_meta.get("srcarch", "x86")
             if tgt in ("vmlinux", "vmlinux.unstripped"):
                 if "init/version-timestamp.o" in all_gen_targets:
                     make_order["init/version-timestamp.o"] = min(make_order.get("init/version-timestamp.o", 0), node["order"] - 1)
-                for extra_g in ("init/version-timestamp.o", "scripts/kallsyms", "scripts/sorttable", "arch/x86/tools/relocs", "vmlinux.o", "vmlinux.a", ".vmlinux.objs", "arch/x86/kernel/vmlinux.lds", ".vmlinux.export.o"):
+                for extra_g in (
+                    "init/version-timestamp.o",
+                    "scripts/kallsyms",
+                    "scripts/sorttable",
+                    "arch/x86/tools/relocs",
+                    "vmlinux.o",
+                    "vmlinux.a",
+                    ".vmlinux.objs",
+                    f"arch/{srcarch}/kernel/vmlinux.lds",
+                    ".vmlinux.export.o",
+                    f"arch/{srcarch}/include/generated/uapi/asm/bitsperlong.h",
+                    f"arch/{srcarch}/include/generated/asm/bitsperlong.h",
+                ):
                     if extra_g in all_gen_targets and extra_g not in own_outs and make_order.get(extra_g, 10**9) < node["order"]:
                         gen_deps.add(extra_g)
                 # Include headers needed when link-vmlinux.sh compiles .tmp_vmlinux*.kallsyms.S
@@ -715,14 +756,14 @@ def normalize_trace(
                     "scripts/Makefile.host",
                     "scripts/Kbuild.include",
                     "scripts/Makefile.lib",
-                    "arch/x86/Makefile.postlink",
+                    f"arch/{srcarch}/Makefile.postlink",
                     "include/linux/compiler-version.h",
                     "include/linux/kconfig.h",
                     "include/linux/compiler_types.h",
                     "include/asm-generic/bitsperlong.h",
                     "include/uapi/asm-generic/bitsperlong.h",
-                    "arch/x86/include/uapi/asm/bitsperlong.h",
-                    "arch/x86/include/asm/bitsperlong.h",
+                    f"arch/{srcarch}/include/uapi/asm/bitsperlong.h",
+                    f"arch/{srcarch}/include/asm/bitsperlong.h",
                 ):
                     sr = scanner._exists_src(extra_s)
                     if sr:
@@ -730,11 +771,25 @@ def normalize_trace(
                 # Also scan kallsyms.S includes via compiler_types.h
                 sh, gh, _, _ = scanner.scan_compile_unit(
                     "src", "include/linux/compiler_types.h",
-                    ["-I{{SRCTREE}}/include", "-I{{SRCTREE}}/include/uapi", "-I{{SRCTREE}}/arch/x86/include", "-I{{SRCTREE}}/arch/x86/include/uapi", "-I./include/generated", "-I./arch/x86/include/generated"],
+                    [
+                        "-I{{SRCTREE}}/include",
+                        "-I{{SRCTREE}}/include/uapi",
+                        f"-I{{{{SRCTREE}}}}/arch/{srcarch}/include",
+                        f"-I{{{{SRCTREE}}}}/arch/{srcarch}/include/uapi",
+                        "-I./include/generated",
+                        f"-I./arch/{srcarch}/include/generated",
+                        f"-I./arch/{srcarch}/include/generated/uapi",
+                    ],
                     tgt,
                 )
                 src_deps.update(sh)
                 gen_deps.update(gh)
+
+            # Special-case scripts/dtc/* hostprog sources
+            if tgt.startswith("scripts/dtc/"):
+                for sf in scanner.src_files:
+                    if sf.startswith("scripts/dtc/") and sf.endswith((".h", ".c", ".l", ".y")):
+                        src_deps.add(sf)
 
             # Special-case tools/objtool: needs all files under tools/objtool, tools/lib/subcmd, tools/arch/x86, tools/include
             if tgt.startswith("tools/objtool/"):
@@ -774,9 +829,10 @@ def normalize_trace(
             node["src_deps"] = sorted(src_deps)
             node["gen_deps"] = sorted(gen_deps)
 
-    # Identify all in-tree loadable .ko modules and required SDK roots
+    # Identify all in-tree loadable .ko modules, compiled DTBs, and required SDK roots
     in_tree_kos = sorted(t for t in nodes if t.endswith(".ko"))
-    seed_roots = list(root_targets) + in_tree_kos + [
+    in_tree_dtbs = sorted(t for t in nodes if t.endswith((".dtb", ".dtbo")))
+    seed_roots = list(root_targets) + in_tree_kos + in_tree_dtbs + [
         "vmlinux",
         "System.map",
         "Module.symvers",
@@ -787,7 +843,7 @@ def normalize_trace(
         "scripts/module.lds",
         "scripts/mod/modpost",
     ]
-    for opt in ("tools/objtool/objtool", "scripts/module-common.o"):
+    for opt in ("tools/objtool/objtool", ".module-common.o", "scripts/module-common.o"):
         if opt in all_gen_targets:
             seed_roots.append(opt)
 
@@ -879,6 +935,7 @@ def normalize_trace(
         "nodes": pruned_nodes,
         "aliases": pruned_aliases,
         "in_tree_kos": in_tree_kos,
+        "in_tree_dtbs": in_tree_dtbs,
         "sdk": {
             "module_c_flags": mod_c_flags,
             "module_a_flags": mod_a_flags,
@@ -886,6 +943,6 @@ def normalize_trace(
             "module_objtool_flags": mod_objtool_flags,
             "generated_headers": sdk_gen_headers,
             "has_objtool": "tools/objtool/objtool" in pruned_nodes,
-            "has_module_common_o": "scripts/module-common.o" in pruned_nodes,
+            "module_common_o_rel": ".module-common.o" if ".module-common.o" in pruned_nodes else ("scripts/module-common.o" if "scripts/module-common.o" in pruned_nodes else ""),
         },
     }

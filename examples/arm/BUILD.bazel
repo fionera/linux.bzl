@@ -1,0 +1,22 @@
+load("//:linux.bzl", "linux_kernel_sync")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["base.fragment"])
+
+linux_kernel_sync(
+    name = "sync_6_12",
+    configs = {
+        "arm_clang_base": {
+            "arch": "arm",
+            "platform": "//platforms:linux_arm_clang",
+            "base_config": "allnoconfig",
+            "fragments": ["//examples/arm:base.fragment"],
+            "targets": ["vmlinux", "modules", "zImage", "dtbs"],
+            "variant": "base",
+        },
+    },
+    kernel_version = "6.12.123",
+    out_package = "examples/arm/kernel_6_12",
+    source_repo = "linux_6_12",
+)

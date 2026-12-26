@@ -5,9 +5,9 @@ load(
     "//linux/toolchains:cc_adapter.bzl",
     "COREUTILS_APPLETS",
     "TOYBOX_APPLETS",
-    "resolve_exec_host_cc",
     "resolve_target_cc",
 )
+load("//linux/toolchains:defs.bzl", "ExecCcInfo")
 load("//linux/toolchains:exec_groups.bzl", "LINUX_HOST_EXEC_GROUPS")
 
 _KernelSyncConfigInfo = provider(
@@ -16,6 +16,7 @@ _KernelSyncConfigInfo = provider(
         "config_name": "str",
         "meta_dict": "dict",
         "runfiles": "depset[File]",
+        "cc_files": "depset[File]",
     },
 )
 
@@ -86,9 +87,9 @@ def _linux_kernel_config_spec_impl(ctx):
 
     rf = depset(
         direct = [ctx.file.srctree_anchor, ctx.executable.kconfig_conf] + ctx.files.fragments,
-        transitive = [target_cc.all_files, ctx.attr.source[DefaultInfo].files],
+        transitive = [ctx.attr.source[DefaultInfo].files],
     )
-    return [_KernelSyncConfigInfo(config_name = ctx.attr.config_name, meta_dict = meta, runfiles = rf)]
+    return [_KernelSyncConfigInfo(config_name = ctx.attr.config_name, meta_dict = meta, runfiles = rf, cc_files = target_cc.all_files)]
 
 _linux_kernel_config_spec = rule(
     implementation = _linux_kernel_config_spec_impl,
@@ -124,7 +125,7 @@ def _linux_kernel_sync_impl(ctx):
     bison_tc = eg_tcs["@rules_bison//bison:toolchain_type"].bison_toolchain
     py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
 
-    exec_cc = resolve_exec_host_cc(ctx, exec_group_name = "linux_host")
+    exec_cc = ctx.attr._linux_exec_cc[ExecCcInfo].cc
     exec_all = exec_cc.all_files.to_list()
     ep2rf = {f.path: f.short_path for f in exec_all}
 
@@ -195,15 +196,27 @@ def _linux_kernel_sync_impl(ctx):
         "crypto_libs": [ep_to_rf(l) for l in cr_l],
         "stub_empty_c": ctx.file._stub_empty_c.short_path,
         "stub_empty_mod_c": ctx.file._stub_empty_mod_c.short_path,
-        "stub_vmlinux_s": ctx.file._stub_vmlinux_s.short_path,
+        "stub_vmlinux_x86_64_s": ctx.file._stub_vmlinux_x86_64_s.short_path,
+        "stub_vmlinux_arm64_s": ctx.file._stub_vmlinux_arm64_s.short_path,
+        "stub_vmlinux_arm_s": ctx.file._stub_vmlinux_arm_s.short_path,
+        "stub_vmlinux_riscv64_s": ctx.file._stub_vmlinux_riscv64_s.short_path,
     }
 
+    # Prevent cross-arch target_cc runtimes (e.g. arm64 glibc/compiler-rt) from overwriting
+    # exec host_cc runtimes at the same short_path in the shared runfiles tree!
+    exec_short_paths = {f.short_path: True for f in exec_all}
     configs_dict = {}
     spec_rf_sets = []
+    extra_target_cc_files = []
+    seen_tcc = {}
     for sp in ctx.attr.config_specs:
         info = sp[_KernelSyncConfigInfo]
         configs_dict[info.config_name] = info.meta_dict
         spec_rf_sets.append(info.runfiles)
+        for f in info.cc_files.to_list():
+            if f.short_path not in exec_short_paths and f.short_path not in seen_tcc:
+                seen_tcc[f.short_path] = True
+                extra_target_cc_files.append(f)
 
     sync_cfg_file = ctx.actions.declare_file(ctx.label.name + "_sync_config.json")
     ctx.actions.write(
@@ -241,8 +254,11 @@ def _linux_kernel_sync_impl(ctx):
                 ctx.file._trace_script,
                 ctx.file._stub_empty_c,
                 ctx.file._stub_empty_mod_c,
-                ctx.file._stub_vmlinux_s,
-            ] + ctx.files._exporter_srcs,
+                ctx.file._stub_vmlinux_x86_64_s,
+                ctx.file._stub_vmlinux_arm64_s,
+                ctx.file._stub_vmlinux_arm_s,
+                ctx.file._stub_vmlinux_riscv64_s,
+            ] + ctx.files._exporter_srcs + extra_target_cc_files,
             transitive = [
                 py_tc.files,
                 host_tools.all_files,
@@ -275,6 +291,11 @@ _linux_kernel_sync = rule(
             executable = True,
             cfg = "exec",
         ),
+        "_linux_exec_cc": attr.label(
+            default = Label("//linux/toolchains:exec_cc"),
+            providers = [ExecCcInfo],
+            cfg = config.exec("linux_host"),
+        ),
         "_trace_script": attr.label(
             default = Label("//linux/exporter:trace_kbuild.py"),
             allow_single_file = True,
@@ -295,8 +316,20 @@ _linux_kernel_sync = rule(
             default = Label("//linux/exporter:stubs/empty_mod.c"),
             allow_single_file = True,
         ),
-        "_stub_vmlinux_s": attr.label(
+        "_stub_vmlinux_x86_64_s": attr.label(
             default = Label("//linux/exporter:stubs/empty_vmlinux_x86_64.S"),
+            allow_single_file = True,
+        ),
+        "_stub_vmlinux_arm64_s": attr.label(
+            default = Label("//linux/exporter:stubs/empty_vmlinux_arm64.S"),
+            allow_single_file = True,
+        ),
+        "_stub_vmlinux_arm_s": attr.label(
+            default = Label("//linux/exporter:stubs/empty_vmlinux_arm.S"),
+            allow_single_file = True,
+        ),
+        "_stub_vmlinux_riscv64_s": attr.label(
+            default = Label("//linux/exporter:stubs/empty_vmlinux_riscv64.S"),
             allow_single_file = True,
         ),
     },
@@ -319,8 +352,17 @@ def linux_kernel_sync(
     spec_labels = []
     for cname, cdict in sorted(configs.items()):
         sname = "_{}_spec_{}".format(name, cname)
-        arch = cdict.get("arch", "x86_64")
-        srcarch = cdict.get("srcarch", "x86" if arch in ("x86_64", "i386") else arch)
+        raw_arch = cdict.get("arch", "x86_64")
+        if raw_arch in ("riscv64", "riscv"):
+            arch = "riscv"
+            default_srcarch = "riscv"
+        elif raw_arch in ("x86_64", "i386"):
+            arch = raw_arch
+            default_srcarch = "x86"
+        else:
+            arch = raw_arch
+            default_srcarch = raw_arch
+        srcarch = cdict.get("srcarch", default_srcarch)
         _linux_kernel_config_spec(
             name = sname,
             arch = arch,

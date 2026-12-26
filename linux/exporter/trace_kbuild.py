@@ -240,12 +240,19 @@ fi
         os.makedirs(stubs_dir, exist_ok=True)
         empty_c = _resolve_rf(rf_root, host_tools["stub_empty_c"])
         empty_mod_c = _resolve_rf(rf_root, host_tools["stub_empty_mod_c"])
-        empty_vm_s = _resolve_rf(rf_root, host_tools["stub_vmlinux_s"])
+        stub_key_map = {
+            "x86": "stub_vmlinux_x86_64_s",
+            "arm64": "stub_vmlinux_arm64_s",
+            "arm": "stub_vmlinux_arm_s",
+            "riscv": "stub_vmlinux_riscv64_s",
+        }
+        empty_vm_s = _resolve_rf(rf_root, host_tools[stub_key_map.get(cfg["srcarch"], "stub_vmlinux_x86_64_s")])
         stub_env = {"PATH": shim_dir, "HOME": stubs_dir}
-        subprocess.run([t_cc] + t_pref + ["-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_c, "-o", stub_empty_o], env=stub_env, check=True)
-        subprocess.run([t_cc] + t_pref + ["-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_mod_c, "-o", stub_mod_o], env=stub_env, check=True)
+        arch_stub_flags = ["-mabi=lp64", "-march=rv64imac"] if cfg["srcarch"] == "riscv" else []
+        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_c, "-o", stub_empty_o], env=stub_env, check=True)
+        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_mod_c, "-o", stub_mod_o], env=stub_env, check=True)
         vm_o = os.path.join(stubs_dir, "empty_vmlinux.o")
-        subprocess.run([t_cc] + t_pref + ["-c", empty_vm_s, "-o", vm_o], env=stub_env, check=True)
+        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-c", empty_vm_s, "-o", vm_o], env=stub_env, check=True)
         subprocess.run([t_ld, "-o", stub_vmlinux, vm_o], env=stub_env, check=True)
 
         # Fast stub-CC: runs REAL compiler for probes, .s offsets, .lds, vdso/realmode/boot, hostprogs;
@@ -271,7 +278,7 @@ for a in "$@"; do
   esac
 done
 case "$OUT" in
-  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*arch/x86/boot/*|*scripts/*|*tools/*|*.mod.o) PASS=1 ;;
+  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*.nvhe.o|*.pi.o|*arch/arm64/kvm/hyp/nvhe/*|*arch/arm64/kernel/pi/*|*arch/x86/boot/*|*arch/arm64/boot/*|*arch/arm/boot/*|*arch/riscv/boot/*|*.dtb*|*.dtbo*|*.dts*|*scripts/*|*tools/*|*.mod.o) PASS=1 ;;
 esac
 if [ "$PASS" = 1 ] || [ "$IS_C" = 0 ]; then
   exec {shlex.quote(t_cc)} {t_pref_q} "$@"
@@ -347,7 +354,7 @@ def run_single_config(
     use_stub_cc: bool,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
-    srctree = os.path.dirname(_resolve_rf(rf_root, cfg["srctree_anchor"]))
+    srctree = os.path.dirname(os.path.realpath(_resolve_rf(rf_root, cfg["srctree_anchor"])))
     kconfig_conf = _resolve_rf(rf_root, cfg["kconfig_conf"])
 
     with tempfile.TemporaryDirectory(prefix=f"rl_sync_{cname}_") as work:
@@ -428,8 +435,17 @@ def run_single_config(
                         outf.write(b"\n")
             env_kc = dict(env, KCONFIG_ALLCONFIG=seed)
             subprocess.run([kconfig_conf, "--allnoconfig", os.path.join(srctree, "Kconfig")], cwd=objtree, env=env_kc, check=True)
-        elif base_cfg == "defconfig":
-            defc = os.path.join(srctree, f"arch/{cfg['srcarch']}/configs/{cfg['arch']}_defconfig")
+        elif base_cfg == "defconfig" or base_cfg.endswith("_defconfig"):
+            if base_cfg == "defconfig":
+                if cfg["srcarch"] == "x86":
+                    dname = "x86_64_defconfig"
+                elif cfg["srcarch"] == "arm":
+                    dname = "multi_v7_defconfig"
+                else:
+                    dname = "defconfig"
+            else:
+                dname = base_cfg
+            defc = os.path.join(srctree, f"arch/{cfg['srcarch']}/configs/{dname}")
             subprocess.run([kconfig_conf, f"--defconfig={defc}", os.path.join(srctree, "Kconfig")], cwd=objtree, env=env, check=True)
             with open(os.path.join(objtree, ".config"), "ab") as cf:
                 for fp in frag_paths:
@@ -486,7 +502,7 @@ def run_single_config(
         for t in cfg["targets"]:
             if t == "bzImage":
                 boot_img = "arch/x86/boot/bzImage"
-            elif t in ("Image", "Image.gz", "zImage"):
+            elif t in ("Image", "Image.gz", "zImage", "vmlinuz.efi"):
                 boot_img = f"arch/{cfg['srcarch']}/boot/{t}"
 
         meta = {
@@ -501,7 +517,11 @@ def run_single_config(
             "config_sha256": config_sha,
             "boot_image_rel": boot_img,
         }
-        root_tgts = [boot_img if t in ("bzImage", "Image", "Image.gz", "zImage") else t for t in cfg["targets"] if t != "modules"]
+        root_tgts = [
+            boot_img if t in ("bzImage", "Image", "Image.gz", "zImage", "vmlinuz.efi") else t
+            for t in cfg["targets"]
+            if t not in ("modules", "dtbs")
+        ]
         ir = normalize_trace(
             trace_path = trace_path,
             srctree = srctree,

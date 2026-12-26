@@ -9,8 +9,11 @@ load(
     _kernel_objtool = "kernel_objtool",
     _kernel_sdk = "kernel_sdk",
     _linux_cc_module = "linux_cc_module",
+    _linux_initramfs = "linux_initramfs",
     _linux_kernel_sync = "linux_kernel_sync",
+    _linux_modules_install = "linux_modules_install",
     _linux_source_repository = "linux_source_repository",
+    _linux_uapi_headers = "linux_uapi_headers",
 )
 load(
     "//linux:providers.bzl",
@@ -19,11 +22,16 @@ load(
     _KernelModuleInfo = "KernelModuleInfo",
     _KernelSdkInfo = "KernelSdkInfo",
     _LinuxKernelInfo = "LinuxKernelInfo",
+    _LinuxModulesTreeInfo = "LinuxModulesTreeInfo",
+    _LinuxUapiHeadersInfo = "LinuxUapiHeadersInfo",
 )
 
 linux_source_repository = _linux_source_repository
 linux_kernel_sync = _linux_kernel_sync
 linux_cc_module = _linux_cc_module
+linux_uapi_headers = _linux_uapi_headers
+linux_modules_install = _linux_modules_install
+linux_initramfs = _linux_initramfs
 kernel_kconfig = _kernel_kconfig
 kernel_cc_object = _kernel_cc_object
 kernel_objtool = _kernel_objtool
@@ -36,3 +44,5 @@ KernelSdkInfo = _KernelSdkInfo
 KernelModuleInfo = _KernelModuleInfo
 KernelConfigInfo = _KernelConfigInfo
 KernelArchiveInfo = _KernelArchiveInfo
+LinuxModulesTreeInfo = _LinuxModulesTreeInfo
+LinuxUapiHeadersInfo = _LinuxUapiHeadersInfo

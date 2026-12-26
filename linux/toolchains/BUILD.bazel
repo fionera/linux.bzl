@@ -1,6 +1,8 @@
 load(
     ":defs.bzl",
+    "kmod_depmod_wrapper",
     "linux_binutils_override",
+    "linux_exec_cc",
     "linux_elf_btf_toolchain",
     "linux_host_tools_toolchain",
     "linux_make_toolchain",
@@ -49,9 +51,13 @@ toolchain(
     toolchain_type = ":host_tools_toolchain_type",
 )
 
+kmod_depmod_wrapper(
+    name = "depmod_full",
+)
+
 linux_elf_btf_toolchain(
     name = "default_elf_btf_impl",
-    depmod = "@kmod//:depmod",
+    depmod = ":depmod_full",
     libcrypto = "@openssl//:crypto",
     libdw = "@elfutils//:dw",
     libelf = "@elfutils//:elf",
@@ -69,6 +75,7 @@ toolchain(
 # Default LLVM binutils supplement (exposes llvm-readelf from hermeticbuild/llvm!)
 linux_binutils_override(
     name = "llvm_binutils_impl",
+    objdump = "@llvm//tools:llvm-objdump",
     readelf = "@llvm//tools:llvm-readelf",
 )
 
@@ -77,4 +84,8 @@ toolchain(
     target_compatible_with = ["//config:compiler_clang"],
     toolchain = ":llvm_binutils_impl",
     toolchain_type = ":binutils_toolchain_type",
+)
+
+linux_exec_cc(
+    name = "exec_cc",
 )

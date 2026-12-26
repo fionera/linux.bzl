@@ -117,6 +117,42 @@ cc_library(
     ],
 )
 
+
+filegroup(
+    name = "uapi_files",
+    srcs = glob(
+        [
+            "Makefile",
+            "Kbuild",
+            "include/uapi/**",
+            "include/asm-generic/Kbuild",
+            "include/linux/kconfig.h",
+            "arch/**/Makefile*",
+            "arch/**/Kbuild*",
+            "arch/**/include/uapi/**",
+            "arch/**/entry/syscalls/**",
+            "arch/**/tools/syscall*",
+            "arch/**/tools/Makefile",
+            "arch/**/kernel/Makefile.syscalls",
+            "scripts/**",
+        ],
+        allow_empty = True,
+        exclude = ["scripts/dtc/include-prefixes/**"],
+        exclude_directories = 1,
+    ),
+)
+
+cc_binary(
+    name = "unifdef",
+    srcs = ["scripts/unifdef.c"],
+    copts = [
+        "-O2",
+        "-Wno-unused-function",
+        "-Wno-unused-parameter",
+        "-Wno-sign-compare",
+    ],
+)
+
 cc_binary(
     name = "kconfig_conf",
     srcs = [

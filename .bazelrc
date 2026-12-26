@@ -5,10 +5,12 @@ build --action_env=PATH=/none
 build --host_action_env=PATH=/none
 
 # Keep host/exec tools on hermeticbuild/llvm (decoupled from target kernel compiler!).
-# Target compiler configs switch ONLY the target platform, incurring 0 exec host-tool rebuilds.
+# Target compiler/arch configs switch ONLY the target platform, incurring 0 exec host-tool rebuilds.
 build:clang --platforms=//platforms:linux_x86_64_clang
 build:gcc --platforms=//platforms:linux_x86_64_gcc
 build:arm64_clang --platforms=//platforms:linux_arm64_clang
+build:arm_clang --platforms=//platforms:linux_arm_clang
+build:riscv64_clang --platforms=//platforms:linux_riscv64_clang
 
 # Default host platform uses hermeticbuild/llvm
 build --host_platform=//platforms:host_linux_x86_64

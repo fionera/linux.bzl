@@ -82,6 +82,13 @@ def emit_unified_package(
     first_meta = first_ir["meta"]
 
     # Determine config_settings needed for multi-config select()
+    _CPU_CV = {
+        "x86": "@platforms//cpu:x86_64",
+        "arm64": "@platforms//cpu:aarch64",
+        "arm": "@platforms//cpu:armv7",
+        "riscv": "@platforms//cpu:riscv64",
+    }
+    multi_arch = len({irs[c]["meta"].get("srcarch", "x86") for c in cfg_names}) > 1
     cfg_metas: Dict[str, Dict[str, Any]] = {}
     config_setting_defs: List[str] = []
     for cname in cfg_names:
@@ -92,10 +99,14 @@ def emit_unified_package(
         cfg_metas[cname] = dict(m, config_setting=f":{cs_name}")
         if not single_cfg:
             comp_cv = "@rules_linux//config:compiler_clang" if comp == "clang" else "@rules_linux//config:compiler_gcc"
+            cvs = [comp_cv]
+            if multi_arch:
+                cvs.append(_CPU_CV.get(m.get("srcarch", "x86"), "@platforms//cpu:x86_64"))
+            cvs_s = ", ".join(f'"{x}"' for x in cvs)
             config_setting_defs.append(
                 f'config_setting(\n'
                 f'    name = "{cs_name}",\n'
-                f'    constraint_values = ["{comp_cv}"],\n'
+                f'    constraint_values = [{cvs_s}],\n'
                 f'    flag_values = {{"@rules_linux//config:variant": "{var}"}},\n'
                 f')\n'
             )
@@ -235,6 +246,7 @@ def emit_unified_package(
         'load("@rules_linux//linux/private:gen_action.bzl", "kernel_gen_action")',
         'load("@rules_linux//linux/private:kconfig.bzl", "kernel_kconfig")',
         'load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")',
+        'load("@rules_linux//linux/private:packaging.bzl", "linux_uapi_headers")',
         'load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")',
         'load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")',
         "",
@@ -417,12 +429,16 @@ def emit_unified_package(
     mod_ld_exprs = {c: _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in irs[c]["sdk"]["module_ld_flags"]], "    ") for c in cfg_names}
     mod_ot_exprs = {c: _format_list(irs[c]["sdk"]["module_objtool_flags"], "    ") for c in cfg_names}
     ko_exprs = {c: _format_list([obj_dep_label(k) for k in irs[c]["in_tree_kos"]], "    ") for c in cfg_names}
+    dtb_exprs = {c: _format_list([obj_dep_label(d) for d in irs[c].get("in_tree_dtbs", [])], "    ") for c in cfg_names}
     sdk_gen_hdrs = sorted({h for c in cfg_names for h in irs[c]["sdk"]["generated_headers"]})
 
     b_lines.append("# Fixed public kernel contract")
     b_lines.append("kernel_sdk(")
     b_lines.append('    name = "kernel",')
     b_lines.append(f'    arch = "{first_meta["arch"]}",')
+    dtb_s = _emit_select_expr(dtb_exprs, cfg_metas, single_cfg)
+    if dtb_s != "[]":
+        b_lines.append(f'    dtbs = {dtb_s},')
     b_lines.append(f'    generated_headers = {_format_list([obj_dep_label(h) for h in sdk_gen_hdrs], "    ")},')
     b_lines.append(f'    image = "{obj_dep_label(boot_img_rel)}",')
     b_lines.append('    kconfig = ":_kconfig",')
@@ -431,8 +447,9 @@ def emit_unified_package(
     b_lines.append(f'    modpost = "{obj_dep_label("scripts/mod/modpost")}",')
     b_lines.append(f'    module_a_flags = {_emit_select_expr(mod_a_exprs, cfg_metas, single_cfg)},')
     b_lines.append(f'    module_c_flags = {_emit_select_expr(mod_c_exprs, cfg_metas, single_cfg)},')
-    if first_ir["sdk"].get("has_module_common_o"):
-        b_lines.append(f'    module_common_o = "{obj_dep_label("scripts/module-common.o")}",')
+    mc_rel = first_ir["sdk"].get("module_common_o_rel", "")
+    if mc_rel:
+        b_lines.append(f'    module_common_o = "{obj_dep_label(mc_rel)}",')
     b_lines.append(f'    module_ld_flags = {_emit_select_expr(mod_ld_exprs, cfg_metas, single_cfg)},')
     b_lines.append(f'    module_lds = "{obj_dep_label("scripts/module.lds")}",')
     b_lines.append(f'    module_objtool_flags = {_emit_select_expr(mod_ot_exprs, cfg_metas, single_cfg)},')
@@ -455,7 +472,9 @@ def emit_unified_package(
     b_lines.append("")
     b_lines.append(f'alias(name = "sdk", actual = ":kernel")')
     b_lines.append(f'alias(name = "image", actual = "{obj_dep_label(boot_img_rel)}")')
-    b_lines.append(f'alias(name = "bzImage", actual = "{obj_dep_label(boot_img_rel)}")')
+    boot_alias_name = boot_img_rel.split("/")[-1]
+    if boot_alias_name not in ("vmlinux", "image", "kernel", "sdk"):
+        b_lines.append(f'alias(name = "{boot_alias_name}", actual = "{obj_dep_label(boot_img_rel)}")')
     b_lines.append(f'alias(name = "vmlinux", actual = "{obj_dep_label("vmlinux")}")')
     b_lines.append(f'alias(name = "config", actual = ":_kconfig_config")')
     b_lines.append(f'alias(name = "system_map", actual = "{obj_dep_label("System.map")}")')
@@ -476,6 +495,14 @@ def emit_unified_package(
             if aname not in seen_ko_alias:
                 seen_ko_alias.add(aname)
                 b_lines.append(f'alias(name = "{aname}", actual = "{obj_dep_label(ko)}")')
+    b_lines.append(f'filegroup(name = "dtbs", srcs = {_emit_select_expr(dtb_exprs, cfg_metas, single_cfg)})')
+    b_lines.append("linux_uapi_headers(")
+    b_lines.append('    name = "uapi_headers",')
+    b_lines.append(f'    arch = "{first_meta["arch"]}",')
+    b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')
+    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+    b_lines.append(f'    uapi_files = ["@{source_repo}//:uapi_files"],')
+    b_lines.append(")")
     b_lines.append("")
 
     return "\n".join(b_lines), "\n".join(gd_lines)

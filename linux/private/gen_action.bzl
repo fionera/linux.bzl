@@ -1,6 +1,7 @@
 """Zero-shell generic Kbuild action (codegen, hostprogs, modpost, .ko, vmlinux, bzImage)."""
 
 load("//linux:providers.bzl", "KernelArchiveInfo")
+load("//linux/toolchains:defs.bzl", "ExecCcInfo")
 load(
     "//linux/private:reproducibility.bzl",
     "REPRODUCIBLE_ENV",
@@ -13,7 +14,6 @@ load(
     "add_host_tool_shims",
     "build_host_cc_wrapper_body",
     "build_target_cc_wrapper_body",
-    "resolve_exec_host_cc",
     "resolve_target_cc",
 )
 load("//linux/toolchains:exec_groups.bzl", "LINUX_HOST_EXEC_GROUPS")
@@ -43,7 +43,7 @@ def _kernel_gen_action_impl(ctx):
     binutils_tc = ctx.toolchains["//linux/toolchains:binutils_toolchain_type"]
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
-    exec_cc = resolve_exec_host_cc(ctx, exec_group_name = eg)
+    exec_cc = ctx.attr._linux_exec_cc[ExecCcInfo].cc if use_linux_host else ctx.attr._exec_cc[ExecCcInfo].cc
 
     obj_prefix = ctx.attr.obj_prefix.rstrip("/")
     out_files = []
@@ -98,7 +98,12 @@ def _kernel_gen_action_impl(ctx):
         )
 
     # Build recipe script executed directly by hermetic GNU Bash 5.3 (ZERO run_shell!)
-    script_lines = ["set -e"]
+    bison_data = bison_tc.bison_env.get("BISON_PKGDATADIR", bison_tc.bison_tool.executable.dirname.rsplit("/", 1)[0] + "/data")
+    script_lines = [
+        "set -e",
+        'export BISON_PKGDATADIR="$RL_EXECROOT/' + bison_data + '"',
+        'export M4="$RL_EXECROOT/' + m4_tc.m4_tool.executable.path + '"',
+    ]
     for f in out_files:
         rel_dir = relative_path(objtree_root, f.dirname)
         if rel_dir != ".":
@@ -169,7 +174,12 @@ def _kernel_gen_action_impl(ctx):
     if target_cc.nm:
         args.add("--wrapper", "kbuild-nm=exec \"$RL_EXECROOT/" + target_cc.nm + "\" \"$@\"")
     if target_cc.objcopy:
-        args.add("--wrapper", "kbuild-objcopy=exec \"$RL_EXECROOT/" + target_cc.objcopy + "\" \"$@\"")
+        args.add(
+            "--wrapper",
+            'kbuild-objcopy="$RL_EXECROOT/' + target_cc.objcopy + '" "$@"; rc=$?; ' +
+            'if [ "$rc" = 0 ] && [ "$#" -ge 1 ]; then last="${!#}"; [ -f "$last" ] && [ ! -L "$last" ] && chmod u+w "$last" 2>/dev/null || true; fi; ' +
+            'exit "$rc"',
+        )
     if target_cc.objdump:
         args.add("--wrapper", "kbuild-objdump=exec \"$RL_EXECROOT/" + target_cc.objdump + "\" \"$@\"")
     if target_cc.readelf:
@@ -177,10 +187,8 @@ def _kernel_gen_action_impl(ctx):
     if target_cc.strip:
         args.add("--wrapper", "kbuild-strip=exec \"$RL_EXECROOT/" + target_cc.strip + "\" \"$@\"")
 
-    # Wire bison/flex env (BISON_PKGDATADIR, M4)
-    bison_data = bison_tc.bison_tool.executable.dirname.rsplit("/", 1)[0] + "/data"
-    args.add("--env", "BISON_PKGDATADIR=" + bison_data)
-    args.add("--env", "M4=" + m4_tc.m4_tool.executable.path)
+    # Wire bison/flex env (BISON_PKGDATADIR, M4) as absolute paths via $RL_EXECROOT in recipe_file
+    # (already added below in script_lines before cmds!)
     for k, v in REPRODUCIBLE_ENV.items():
         args.add("--env", k + "=" + v)
 
@@ -263,6 +271,16 @@ kernel_gen_action = rule(
         "_linux_recipe_runner": attr.label(
             default = Label("//linux/tools:kbuild_recipe_runner"),
             executable = True,
+            cfg = config.exec("linux_host"),
+        ),
+        "_exec_cc": attr.label(
+            default = Label("//linux/toolchains:exec_cc"),
+            providers = [ExecCcInfo],
+            cfg = "exec",
+        ),
+        "_linux_exec_cc": attr.label(
+            default = Label("//linux/toolchains:exec_cc"),
+            providers = [ExecCcInfo],
             cfg = config.exec("linux_host"),
         ),
     },

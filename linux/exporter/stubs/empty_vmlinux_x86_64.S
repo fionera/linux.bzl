@@ -46,3 +46,17 @@ __bss_start:
     .space 64
 __bss_stop:
 _end:
+
+.section __ex_table, "a"
+    .space 48
+
+.section .init.data, "aw"
+.globl main_extable_sort_needed
+.type main_extable_sort_needed, %object
+main_extable_sort_needed:
+    .long 1
+.size main_extable_sort_needed, 4
+.globl __start_mcount_loc
+.globl __stop_mcount_loc
+__start_mcount_loc:
+__stop_mcount_loc:
