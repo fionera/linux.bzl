@@ -1,0 +1,21 @@
+"""Public build rules and macros for rules_linux."""
+
+load("//linux/exporter:sync_rule.bzl", _linux_kernel_sync = "linux_kernel_sync")
+load("//linux/private:archive.bzl", _kernel_archive = "kernel_archive")
+load("//linux/private:cc_object.bzl", _kernel_cc_object = "kernel_cc_object")
+load("//linux/private:ext_cc_module.bzl", _linux_cc_module = "linux_cc_module")
+load("//linux/private:gen_action.bzl", _kernel_gen_action = "kernel_gen_action")
+load("//linux/private:kconfig.bzl", _kernel_kconfig = "kernel_kconfig")
+load("//linux/private:objtool.bzl", _kernel_objtool = "kernel_objtool")
+load("//linux/private:sdk.bzl", _kernel_sdk = "kernel_sdk")
+load("//linux/repos:source_repo.bzl", _linux_source_repository = "linux_source_repository")
+
+linux_source_repository = _linux_source_repository
+linux_kernel_sync = _linux_kernel_sync
+linux_cc_module = _linux_cc_module
+kernel_kconfig = _kernel_kconfig
+kernel_cc_object = _kernel_cc_object
+kernel_objtool = _kernel_objtool
+kernel_archive = _kernel_archive
+kernel_gen_action = _kernel_gen_action
+kernel_sdk = _kernel_sdk

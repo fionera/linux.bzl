@@ -1,0 +1,40 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_flag")
+
+package(default_visibility = ["//visibility:public"])
+
+string_flag(
+    name = "variant",
+    build_setting_default = "base",
+)
+
+config_setting(
+    name = "variant_base",
+    flag_values = {":variant": "base"},
+)
+
+config_setting(
+    name = "variant_debug",
+    flag_values = {":variant": "debug"},
+)
+
+constraint_setting(name = "kernel_compiler")
+
+constraint_value(
+    name = "compiler_clang",
+    constraint_setting = ":kernel_compiler",
+)
+
+constraint_value(
+    name = "compiler_gcc",
+    constraint_setting = ":kernel_compiler",
+)
+
+alias(
+    name = "is_clang",
+    actual = "@rules_cc//cc/compiler:clang",
+)
+
+alias(
+    name = "is_gcc",
+    actual = "@rules_cc//cc/compiler:gcc",
+)

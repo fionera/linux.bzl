@@ -1,0 +1,481 @@
+"""Lossless multi-config / multi-compiler unified Bazel static graph emitter."""
+
+import hashlib
+import re
+from collections import Counter
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+_KCONFIG_OUTPUT_GROUPS = {
+    ".config": "config",
+    "include/config/auto.conf": "auto_conf",
+    "include/config/auto.conf.cmd": "auto_conf_cmd",
+    "include/generated/autoconf.h": "autoconf_h",
+    "include/generated/rustc_cfg": "rustc_cfg",
+}
+
+
+def sanitize_target_name(rel: str) -> str:
+    """Deterministic, collision-free Bazel target name for an objtree relative path."""
+    s = rel.replace("/", "__")
+    s = re.sub(r"[^A-Za-z0-9_.-]", "_", s)
+    # Never collide with raw filenames or public contract names
+    return "t__" + s
+
+
+def _split_kbuild_per_file_defines(copts: List[str]) -> Tuple[Tuple[str, ...], List[str]]:
+    """Factors per-TU -DKBUILD_MODFILE/MODNAME/BASENAME from base copts for FLAG_GROUPS sharing."""
+    base = []
+    extra = []
+    for f in copts:
+        if f.startswith(("-DKBUILD_MODFILE=", "-DKBUILD_BASENAME=", "-DKBUILD_MODNAME=")):
+            extra.append(f)
+        else:
+            base.append(f)
+    return tuple(base), extra
+
+
+def _config_setting_key(meta: Dict[str, Any]) -> Tuple[str, str]:
+    """Returns (compiler_name, variant) pair for a config IR."""
+    return (meta.get("compiler", "clang"), meta.get("variant", "base"))
+
+
+def _emit_select_expr(per_cfg_expr: Dict[str, str], cfg_metas: Dict[str, Dict[str, Any]], single_cfg: bool) -> str:
+    """Emits a clean Starlark expression (plain expr if identical across configs, else select())."""
+    unique_vals = set(per_cfg_expr.values())
+    if single_cfg or len(unique_vals) == 1:
+        return next(iter(per_cfg_expr.values()))
+
+    lines = ["select({"]
+    for cname, expr in sorted(per_cfg_expr.items()):
+        cs_label = cfg_metas[cname]["config_setting"]
+        lines.append(f'        "{cs_label}": {expr},')
+    lines.append("    })")
+    return "\n".join(lines)
+
+
+def _format_list(items: List[str], indent: str = "    ") -> str:
+    if not items:
+        return "[]"
+    inner = "".join(f'{indent}    "{x}",\n' for x in items)
+    return f"[\n{inner}{indent}]"
+
+
+def _format_dict(d: Dict[str, str], indent: str = "    ") -> str:
+    if not d:
+        return "{}"
+    inner = "".join(
+        f'{indent}    "{k}": "{v.replace(chr(92), chr(92)*2).replace(chr(34), chr(92)+chr(34))}",\n'
+        for k, v in sorted(d.items())
+    )
+    return f"{{\n{inner}{indent}}}"
+
+
+def emit_unified_package(
+    irs: Dict[str, Dict[str, Any]],
+    source_repo: str,
+    sync_label: str,
+) -> Tuple[str, str]:
+    """Merges 1..N config IRs into deterministic (BUILD.bazel, graph_data.bzl) contents."""
+    cfg_names = sorted(irs.keys())
+    single_cfg = len(cfg_names) == 1
+    first_ir = irs[cfg_names[0]]
+    first_meta = first_ir["meta"]
+
+    # Determine config_settings needed for multi-config select()
+    cfg_metas: Dict[str, Dict[str, Any]] = {}
+    config_setting_defs: List[str] = []
+    for cname in cfg_names:
+        m = irs[cname]["meta"]
+        comp = m.get("compiler", "clang")
+        var = m.get("variant", "base")
+        cs_name = f"_cfg_{re.sub(r'[^a-zA-Z0-9_]', '_', cname)}"
+        cfg_metas[cname] = dict(m, config_setting=f":{cs_name}")
+        if not single_cfg:
+            comp_cv = "@rules_linux//config:compiler_clang" if comp == "clang" else "@rules_linux//config:compiler_gcc"
+            config_setting_defs.append(
+                f'config_setting(\n'
+                f'    name = "{cs_name}",\n'
+                f'    constraint_values = ["{comp_cv}"],\n'
+                f'    flag_values = {{"@rules_linux//config:variant": "{var}"}},\n'
+                f')\n'
+            )
+
+    # Collect union of all target names & secondary grouped aliases across all configs
+    all_targets: Set[str] = set()
+    all_aliases: Dict[str, str] = {}
+    for cname in cfg_names:
+        ir = irs[cname]
+        all_targets.update(ir["nodes"].keys())
+        for sec, owner in ir["aliases"].items():
+            all_aliases[sec] = owner
+
+    # Precompute target label lookup for any objtree path
+    def obj_dep_label(rel: str) -> str:
+        if rel in _KCONFIG_OUTPUT_GROUPS:
+            return f":_kconfig_{_KCONFIG_OUTPUT_GROUPS[rel]}"
+        if rel in all_aliases:
+            return f":{sanitize_target_name(rel)}"
+        return f":{sanitize_target_name(rel)}"
+
+    def src_label(rel: str) -> str:
+        return f"@{source_repo}//:{rel}"
+
+    # -----------------------------------------------------------------------
+    # Lossless Factoring 1: FLAG_GROUPS (base copts without per-TU KBUILD_MOD*)
+    # -----------------------------------------------------------------------
+    flag_group_to_id: Dict[Tuple[str, ...], str] = {}
+    flag_groups: Dict[str, List[str]] = {}
+
+    def intern_flag_group(base: Tuple[str, ...]) -> str:
+        gid = flag_group_to_id.get(base)
+        if gid is None:
+            gid = f"fg_{len(flag_groups):04d}"
+            flag_group_to_id[base] = gid
+            flag_groups[gid] = list(base)
+        return gid
+
+    # -----------------------------------------------------------------------
+    # Lossless Factoring 2: HDR_GROUPS (shared header filegroups by frequency clustering)
+    # -----------------------------------------------------------------------
+    # First count header frequency across all cc_object nodes to build high-reuse bundles
+    hdr_freq: Counter = Counter()
+    all_cc_hdr_sets: List[Set[str]] = []
+    for cname in cfg_names:
+        for t, nd in irs[cname]["nodes"].items():
+            if nd["kind"] == "cc_object":
+                hs = set(nd["src_hdrs"])
+                all_cc_hdr_sets.append(hs)
+                for h in hs:
+                    hdr_freq[h] += 1
+
+    # Build deterministic frequency-tier bundles (headers used by >= 30% of TUs, >= 15%, >= 5%)
+    n_cc = max(1, len(all_cc_hdr_sets))
+    # Instead of lossy tiers, use EXACT subset-matching frequent-itemset bundles so every TU's
+    # reconstructed header set is 100% IDENTICAL to its scanned header set (verified by assertion)!
+    exact_hset_counts: Counter = Counter(frozenset(hs) for hs in all_cc_hdr_sets if hs)
+    # Partition headers into deterministic buckets of size <= 64 among co-occurring headers by
+    # grouping headers that appear in the exact same set of TUs (equivalence classes)!
+    hdr_to_tu_sig: Dict[str, bytes] = {}
+    tu_occ: Dict[str, List[int]] = {}
+    for idx, hs in enumerate(all_cc_hdr_sets):
+        for h in hs:
+            tu_occ.setdefault(h, []).append(idx)
+
+    sig_to_hdrs: Dict[Tuple[int, ...], List[str]] = {}
+    for h, idxs in sorted(tu_occ.items()):
+        sig_to_hdrs.setdefault(tuple(idxs), []).append(h)
+
+    # Every equivalence class with >= 2 headers AND >= 2 TUs becomes a shared HDR_GROUP filegroup!
+    hdr_groups: Dict[str, List[str]] = {}
+    hdr_to_group: Dict[str, str] = {}
+    for sig, hlist in sorted(sig_to_hdrs.items(), key=lambda kv: (-len(kv[0]) * len(kv[1]), kv[1][0])):
+        if len(hlist) >= 2 and len(sig) >= 2:
+            gid = f"hg_{len(hdr_groups):04d}"
+            hdr_groups[gid] = sorted(hlist)
+            for h in hlist:
+                hdr_to_group[h] = gid
+
+    def factor_hdrs(hset_list: List[str]) -> Tuple[List[str], List[str]]:
+        """Returns (group_labels, direct_src_labels) with 100% lossless reconstruction."""
+        hset = set(hset_list)
+        used_groups: Set[str] = set()
+        direct: List[str] = []
+        for h in sorted(hset):
+            g = hdr_to_group.get(h)
+            if g is not None:
+                used_groups.add(g)
+            else:
+                direct.append(h)
+        # Runtime lossless verification assertion!
+        recon = set(direct)
+        for g in used_groups:
+            recon.update(hdr_groups[g])
+        assert recon == hset, f"Lossless HDR_GROUP reconstruction failed: diff={recon ^ hset}"
+        return [f":_{g}" for g in sorted(used_groups)], [src_label(h) for h in direct]
+
+    # -----------------------------------------------------------------------
+    # Build graph_data.bzl & BUILD.bazel
+    # -----------------------------------------------------------------------
+    # First pre-intern all flag groups
+    for cname in cfg_names:
+        for t in sorted(irs[cname]["nodes"].keys()):
+            nd = irs[cname]["nodes"][t]
+            if nd["kind"] == "cc_object":
+                base, _ = _split_kbuild_per_file_defines(nd["copts"])
+                intern_flag_group(base)
+
+    gd_lines: List[str] = [
+        '"""Auto-generated static kernel graph data (DO NOT EDIT — run `bazel run ' + sync_label + '`)."""',
+        "",
+        "FLAG_GROUPS = {",
+    ]
+    for gid in sorted(flag_groups.keys()):
+        gd_lines.append(f'    "{gid}": [')
+        for fl in flag_groups[gid]:
+            esc = fl.replace("\\", "\\\\").replace('"', '\\"')
+            gd_lines.append(f'        "{esc}",')
+        gd_lines.append("    ],")
+    gd_lines.append("}")
+    gd_lines.append("")
+
+    gd_lines.append("HDR_GROUPS = {")
+    for gid in sorted(hdr_groups.keys()):
+        gd_lines.append(f'    "{gid}": [')
+        for h in hdr_groups[gid]:
+            gd_lines.append(f'        "{src_label(h)}",')
+        gd_lines.append("    ],")
+    gd_lines.append("}")
+    gd_lines.append("")
+
+    # Build BUILD.bazel
+    b_lines: List[str] = [
+        f'# Auto-generated static Linux kernel build graph (DO NOT EDIT — run `bazel run {sync_label}`).',
+        'load("@rules_linux//linux/private:archive.bzl", "kernel_archive")',
+        'load("@rules_linux//linux/private:cc_object.bzl", "kernel_cc_object")',
+        'load("@rules_linux//linux/private:gen_action.bzl", "kernel_gen_action")',
+        'load("@rules_linux//linux/private:kconfig.bzl", "kernel_kconfig")',
+        'load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")',
+        'load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")',
+        'load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")',
+        "",
+        'package(default_visibility = ["//visibility:public"])',
+        "",
+    ]
+
+    for cs_def in config_setting_defs:
+        b_lines.append(cs_def)
+
+    # Emit shared HDR_GROUP filegroups
+    b_lines.append("[filegroup(name = '_' + k, srcs = v) for k, v in HDR_GROUPS.items()]")
+    b_lines.append("")
+
+    # Emit kernel_kconfig target (with select() over fragments & expected SHA256 per config!)
+    sha_map = {c: f'"{irs[c]["meta"]["config_sha256"]}"' for c in cfg_names}
+    frag_map = {c: _format_list(irs[c]["meta"]["fragments"], "    ") for c in cfg_names}
+    base_cfg_map = {c: f'"{irs[c]["meta"]["base_config"]}"' for c in cfg_names}
+
+    b_lines.append("kernel_kconfig(")
+    b_lines.append('    name = "_kconfig",')
+    b_lines.append(f'    arch = "{first_meta["arch"]}",')
+    b_lines.append(f'    base_config = {_emit_select_expr(base_cfg_map, cfg_metas, single_cfg)},')
+    b_lines.append(f'    expected_config_sha256 = {_emit_select_expr(sha_map, cfg_metas, single_cfg)},')
+    b_lines.append(f'    fragments = {_emit_select_expr(frag_map, cfg_metas, single_cfg)},')
+    b_lines.append(f'    kconfig_conf = "@{source_repo}//:kconfig_conf",')
+    b_lines.append(f'    kconfig_files = ["@{source_repo}//:kconfig_files"],')
+    b_lines.append(f'    kernel_version = "{first_meta["kernel_version"]}",')
+    b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')
+    b_lines.append(f'    sync_hint = "bazel run {sync_label}",')
+    b_lines.append(")")
+    for rel, og in sorted(_KCONFIG_OUTPUT_GROUPS.items()):
+        b_lines.append(f'filegroup(name = "_kconfig_{og}", srcs = [":_kconfig"], output_group = "{og}")')
+    b_lines.append("")
+
+    # Emit grouped secondary output filegroups (System.map, .vmlinux.export.c, *.mod.c, etc.)
+    for sec, owner in sorted(all_aliases.items()):
+        b_lines.append(
+            f'filegroup(name = "{sanitize_target_name(sec)}", srcs = [":{sanitize_target_name(owner)}"], output_group = "{sec}")'
+        )
+    if all_aliases:
+        b_lines.append("")
+
+    # Emit every reachable target node
+    for tgt in sorted(all_targets):
+        present_cfgs = [c for c in cfg_names if tgt in irs[c]["nodes"]]
+        sample = irs[present_cfgs[0]]["nodes"][tgt]
+        kind = sample["kind"]
+        tname = sanitize_target_name(tgt)
+
+        if kind == "cc_object":
+            # Check if ANY config runs objtool on this target
+            has_objtool_any = any(irs[c]["nodes"][tgt].get("objtool_args") is not None for c in present_cfgs)
+            cc_tname = (tname + "__raw") if has_objtool_any else tname
+            cc_out_rel = (tgt[:-2] + ".raw.o") if has_objtool_any else tgt
+
+            src_exprs: Dict[str, str] = {}
+            copts_exprs: Dict[str, str] = {}
+            hdrs_exprs: Dict[str, str] = {}
+            gen_exprs: Dict[str, str] = {}
+            ib_exprs: Dict[str, str] = {}
+            apfs_exprs: Dict[str, str] = {}
+
+            for c in cfg_names:
+                nd = irs[c]["nodes"].get(tgt)
+                if nd is None:
+                    # Target disabled in this config variant; keep valid dummy from sample
+                    nd = sample
+                s_lbl = src_label(nd["src_rel"]) if nd["src_tree"] == "src" else obj_dep_label(nd["src_rel"])
+                src_exprs[c] = f'"{s_lbl}"'
+                base, extra = _split_kbuild_per_file_defines(nd["copts"])
+                gid = intern_flag_group(base)
+                if extra:
+                    ex_s = ", ".join('"' + x.replace("\\", "\\\\").replace('"', '\\"') + '"' for x in extra)
+                    copts_exprs[c] = f'FLAG_GROUPS["{gid}"] + [{ex_s}]'
+                else:
+                    copts_exprs[c] = f'FLAG_GROUPS["{gid}"]'
+                g_lbls, d_lbls = factor_hdrs(nd["src_hdrs"])
+                hdrs_exprs[c] = _format_list(g_lbls + d_lbls, "    ")
+                gen_exprs[c] = _format_list([obj_dep_label(g) for g in nd["gen_deps"]], "    ")
+                ib_lbls = [src_label(x) for x in nd["src_incbins"]] + [obj_dep_label(x) for x in nd["gen_incbins"]]
+                ib_exprs[c] = _format_list(ib_lbls, "    ")
+                apfs_exprs[c] = _format_dict(nd.get("apfs_restores", {}), "    ")
+
+            b_lines.append("kernel_cc_object(")
+            b_lines.append(f'    name = "{cc_tname}",')
+            b_lines.append(f'    copts = {_emit_select_expr(copts_exprs, cfg_metas, single_cfg)},')
+            gen_s = _emit_select_expr(gen_exprs, cfg_metas, single_cfg)
+            if gen_s != "[]":
+                b_lines.append(f'    gen_deps = {gen_s},')
+            hdr_s = _emit_select_expr(hdrs_exprs, cfg_metas, single_cfg)
+            if hdr_s != "[]":
+                b_lines.append(f'    hdrs = {hdr_s},')
+            ib_s = _emit_select_expr(ib_exprs, cfg_metas, single_cfg)
+            if ib_s != "[]":
+                b_lines.append(f'    incbin_deps = {ib_s},')
+            apfs_s = _emit_select_expr(apfs_exprs, cfg_metas, single_cfg)
+            if apfs_s != "{}":
+                b_lines.append(f'    apfs_restores = {apfs_s},')
+            b_lines.append(f'    out_rel = "{cc_out_rel}",')
+            b_lines.append(f'    src = {_emit_select_expr(src_exprs, cfg_metas, single_cfg)},')
+            b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+            if sample["src_tree"] == "src":
+                b_lines.append(f'    src_rel = "{sample["src_rel"]}",')
+            b_lines.append(")")
+
+            if has_objtool_any:
+                ot_exprs: Dict[str, str] = {}
+                for c in cfg_names:
+                    nd = irs[c]["nodes"].get(tgt, sample)
+                    ot_args = nd.get("objtool_args") or sample.get("objtool_args") or []
+                    ot_exprs[c] = _format_list(ot_args, "    ")
+                b_lines.append("kernel_objtool(")
+                b_lines.append(f'    name = "{tname}",')
+                b_lines.append(f'    objtool = ":{sanitize_target_name("tools/objtool/objtool")}",')
+                b_lines.append(f'    objtool_args = {_emit_select_expr(ot_exprs, cfg_metas, single_cfg)},')
+                b_lines.append(f'    out_rel = "{tgt}",')
+                b_lines.append(f'    raw_obj = ":{cc_tname}",')
+                b_lines.append(")")
+            b_lines.append("")
+
+        elif kind == "archive":
+            mem_exprs: Dict[str, str] = {}
+            for c in cfg_names:
+                nd = irs[c]["nodes"].get(tgt)
+                mems = [obj_dep_label(m) for m in (nd["members"] if nd else [])]
+                mem_exprs[c] = _format_list(mems, "    ")
+            b_lines.append("kernel_archive(")
+            b_lines.append(f'    name = "{tname}",')
+            b_lines.append(f'    ar_flags = "{sample["ar_flags"]}",')
+            b_lines.append(f'    members = {_emit_select_expr(mem_exprs, cfg_metas, single_cfg)},')
+            b_lines.append(f'    out_rel = "{tgt}",')
+            b_lines.append(")")
+            b_lines.append("")
+
+        elif kind == "gen_action":
+            cmds_exprs: Dict[str, str] = {}
+            env_exprs: Dict[str, str] = {}
+            deps_exprs: Dict[str, str] = {}
+            union_outs: List[str] = list(sample["out_rels"])
+            for c in present_cfgs:
+                for o in irs[c]["nodes"][tgt]["out_rels"]:
+                    if o not in union_outs:
+                        union_outs.append(o)
+
+            for c in cfg_names:
+                nd = irs[c]["nodes"].get(tgt, sample)
+                cmds_exprs[c] = _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in nd["cmds"]], "    ")
+                env_exprs[c] = _format_dict(nd["env"], "    ")
+                d_lbls = [src_label(x) for x in nd["src_deps"]] + [obj_dep_label(x) for x in nd["gen_deps"]]
+                deps_exprs[c] = _format_list(d_lbls, "    ")
+
+            b_lines.append("kernel_gen_action(")
+            b_lines.append(f'    name = "{tname}",')
+            b_lines.append(f'    cmds = {_emit_select_expr(cmds_exprs, cfg_metas, single_cfg)},')
+            d_s = _emit_select_expr(deps_exprs, cfg_metas, single_cfg)
+            if d_s != "[]":
+                b_lines.append(f'    deps = {d_s},')
+            e_s = _emit_select_expr(env_exprs, cfg_metas, single_cfg)
+            if e_s != "{}":
+                b_lines.append(f'    env = {e_s},')
+            if sample.get("link_host_elf_libs"):
+                b_lines.append("    link_host_elf_libs = True,")
+            if sample.get("linux_host"):
+                b_lines.append("    linux_host = True,")
+            b_lines.append(f'    out_rels = {_format_list(union_outs, "    ")},')
+            b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+            b_lines.append(")")
+            b_lines.append("")
+
+    # -----------------------------------------------------------------------
+    # Emit Fixed Public Kernel Package Contract Labels
+    # -----------------------------------------------------------------------
+    boot_img_rel = first_meta.get("boot_image_rel", "vmlinux")
+    if boot_img_rel not in all_targets and boot_img_rel not in all_aliases:
+        boot_img_rel = "vmlinux"
+
+    mod_c_exprs = {c: _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in irs[c]["sdk"]["module_c_flags"]], "    ") for c in cfg_names}
+    mod_a_exprs = {c: _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in irs[c]["sdk"]["module_a_flags"]], "    ") for c in cfg_names}
+    mod_ld_exprs = {c: _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in irs[c]["sdk"]["module_ld_flags"]], "    ") for c in cfg_names}
+    mod_ot_exprs = {c: _format_list(irs[c]["sdk"]["module_objtool_flags"], "    ") for c in cfg_names}
+    ko_exprs = {c: _format_list([obj_dep_label(k) for k in irs[c]["in_tree_kos"]], "    ") for c in cfg_names}
+    sdk_gen_hdrs = sorted({h for c in cfg_names for h in irs[c]["sdk"]["generated_headers"]})
+
+    b_lines.append("# Fixed public kernel contract")
+    b_lines.append("kernel_sdk(")
+    b_lines.append('    name = "kernel",')
+    b_lines.append(f'    arch = "{first_meta["arch"]}",')
+    b_lines.append(f'    generated_headers = {_format_list([obj_dep_label(h) for h in sdk_gen_hdrs], "    ")},')
+    b_lines.append(f'    image = "{obj_dep_label(boot_img_rel)}",')
+    b_lines.append('    kconfig = ":_kconfig",')
+    b_lines.append(f'    kernel_release = "{obj_dep_label("include/config/kernel.release")}",')
+    b_lines.append(f'    kernel_version = "{first_meta["kernel_version"]}",')
+    b_lines.append(f'    modpost = "{obj_dep_label("scripts/mod/modpost")}",')
+    b_lines.append(f'    module_a_flags = {_emit_select_expr(mod_a_exprs, cfg_metas, single_cfg)},')
+    b_lines.append(f'    module_c_flags = {_emit_select_expr(mod_c_exprs, cfg_metas, single_cfg)},')
+    if first_ir["sdk"].get("has_module_common_o"):
+        b_lines.append(f'    module_common_o = "{obj_dep_label("scripts/module-common.o")}",')
+    b_lines.append(f'    module_ld_flags = {_emit_select_expr(mod_ld_exprs, cfg_metas, single_cfg)},')
+    b_lines.append(f'    module_lds = "{obj_dep_label("scripts/module.lds")}",')
+    b_lines.append(f'    module_objtool_flags = {_emit_select_expr(mod_ot_exprs, cfg_metas, single_cfg)},')
+    b_lines.append(f'    module_symvers = "{obj_dep_label("Module.symvers")}",')
+    b_lines.append(f'    modules = {_emit_select_expr(ko_exprs, cfg_metas, single_cfg)},')
+    if "modules.builtin" in all_targets:
+        b_lines.append(f'    modules_builtin = "{obj_dep_label("modules.builtin")}",')
+    if "modules.builtin.modinfo" in all_targets:
+        b_lines.append(f'    modules_builtin_modinfo = "{obj_dep_label("modules.builtin.modinfo")}",')
+    if "modules.order" in all_targets:
+        b_lines.append(f'    modules_order = "{obj_dep_label("modules.order")}",')
+    if first_ir["sdk"].get("has_objtool"):
+        b_lines.append(f'    objtool = "{obj_dep_label("tools/objtool/objtool")}",')
+    b_lines.append(f'    source_headers = ["@{source_repo}//:headers"],')
+    b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')
+    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+    b_lines.append(f'    system_map = "{obj_dep_label("System.map")}",')
+    b_lines.append(f'    vmlinux = "{obj_dep_label("vmlinux")}",')
+    b_lines.append(")")
+    b_lines.append("")
+    b_lines.append(f'alias(name = "sdk", actual = ":kernel")')
+    b_lines.append(f'alias(name = "image", actual = "{obj_dep_label(boot_img_rel)}")')
+    b_lines.append(f'alias(name = "bzImage", actual = "{obj_dep_label(boot_img_rel)}")')
+    b_lines.append(f'alias(name = "vmlinux", actual = "{obj_dep_label("vmlinux")}")')
+    b_lines.append(f'alias(name = "config", actual = ":_kconfig_config")')
+    b_lines.append(f'alias(name = "system_map", actual = "{obj_dep_label("System.map")}")')
+    b_lines.append(f'alias(name = "kernel_release", actual = "{obj_dep_label("include/config/kernel.release")}")')
+    b_lines.append(f'alias(name = "module_symvers", actual = "{obj_dep_label("Module.symvers")}")')
+    b_lines.append(f'filegroup(name = "modules", srcs = {_emit_select_expr(ko_exprs, cfg_metas, single_cfg)})')
+    if "modules.order" in all_targets:
+        b_lines.append(f'alias(name = "modules_order", actual = "{obj_dep_label("modules.order")}")')
+    if "modules.builtin" in all_targets:
+        b_lines.append(f'alias(name = "modules_builtin", actual = "{obj_dep_label("modules.builtin")}")')
+    if "modules.builtin.modinfo" in all_targets:
+        b_lines.append(f'alias(name = "modules_builtin_modinfo", actual = "{obj_dep_label("modules.builtin.modinfo")}")')
+    # Expose friendly aliases for each in-tree .ko by basename (e.g., :configfs_ko)
+    seen_ko_alias: Set[str] = set()
+    for c in cfg_names:
+        for ko in irs[c]["in_tree_kos"]:
+            aname = re.sub(r"[^a-zA-Z0-9_]", "_", ko.split("/")[-1])
+            if aname not in seen_ko_alias:
+                seen_ko_alias.add(aname)
+                b_lines.append(f'alias(name = "{aname}", actual = "{obj_dep_label(ko)}")')
+    b_lines.append("")
+
+    return "\n".join(b_lines), "\n".join(gd_lines)

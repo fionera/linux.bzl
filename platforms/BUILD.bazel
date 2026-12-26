@@ -1,0 +1,101 @@
+load("//linux/toolchains:defs.bzl", "linux_binutils_override")
+
+package(default_visibility = ["//visibility:public"])
+
+# Fixed host/exec platform using hermeticbuild/llvm (never churns when switching target Clang <-> GCC!)
+platform(
+    name = "host_linux_x86_64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "@llvm//constraints/libc:gnu.2.34",
+        "//config:compiler_clang",
+    ],
+)
+
+platform(
+    name = "linux_x86_64_clang",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "@llvm//constraints/libc:gnu.2.34",
+        "//config:compiler_clang",
+    ],
+)
+
+platform(
+    name = "linux_x86_64_gcc",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//config:compiler_gcc",
+    ],
+)
+
+platform(
+    name = "linux_arm64_clang",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+        "@llvm//constraints/libc:gnu.2.34",
+        "//config:compiler_clang",
+    ],
+)
+
+platform(
+    name = "linux_arm_clang",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:armv7",
+        "@llvm//constraints/libc:gnu.2.34",
+        "//config:compiler_clang",
+    ],
+)
+
+platform(
+    name = "linux_riscv64_clang",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:riscv64",
+        "@llvm//constraints/libc:gnu.2.34",
+        "//config:compiler_clang",
+    ],
+)
+
+# Dev target-only GCC toolchain wrapper: requires //config:compiler_gcc on TARGET platform,
+# so exec platform ALWAYS resolves hermeticbuild/llvm!
+toolchain(
+    name = "gcc_x86_64_target_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//config:compiler_gcc",
+    ],
+    toolchain = "@gcc_toolchain_x86_64_16_2_0//:_cc_toolchain",
+    toolchain_type = "@rules_cc//cc:toolchain_type",
+)
+
+linux_binutils_override(
+    name = "gcc_x86_64_binutils_impl",
+    nm = "@gcc_toolchain_x86_64//:nm",
+    readelf = "@gcc_toolchain_x86_64//:readelf",
+)
+
+toolchain(
+    name = "gcc_x86_64_binutils_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "//config:compiler_gcc",
+    ],
+    toolchain = ":gcc_x86_64_binutils_impl",
+    toolchain_type = "//linux/toolchains:binutils_toolchain_type",
+)

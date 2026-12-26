@@ -1,0 +1,87 @@
+module(
+    name = "rules_linux",
+    version = "0.1.0",
+)
+
+# Core Bazel rules & platform constraints
+bazel_dep(name = "rules_cc", version = "0.2.31")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+
+# Default hermetic LLVM toolchain (hermeticbuild/llvm)
+bazel_dep(name = "llvm", version = "0.8.28")
+
+# Live-audited zero-shell / zero-genrule BCR host toolchains & tools
+bazel_dep(name = "rules_m4", version = "0.3.bcr.1")
+bazel_dep(name = "rules_flex", version = "0.4.2")
+bazel_dep(name = "rules_bison", version = "0.4.bcr.2")
+bazel_dep(name = "gawk", version = "5.4.0.bcr.5")
+bazel_dep(name = "sed", version = "4.10.bcr.4")
+bazel_dep(name = "patch", version = "2.8.bcr.4")
+bazel_dep(name = "pkgconf", version = "3.0.11")
+bazel_dep(name = "gzip", version = "1.15.bcr.3")
+bazel_dep(name = "pigz", version = "2.8.bcr.3")
+bazel_dep(name = "bzip2", version = "1.0.8.bcr.5")
+bazel_dep(name = "xz", version = "5.4.5.bcr.9")
+bazel_dep(name = "zstd", version = "1.6.0")
+bazel_dep(name = "zlib", version = "1.4")
+bazel_dep(name = "cpio", version = "2.15.bcr.2")
+bazel_dep(name = "elfutils", version = "0.195.bcr.1")
+bazel_dep(name = "pahole", version = "1.31")
+bazel_dep(name = "kmod", version = "34.4")
+bazel_dep(name = "openssl", version = "4.1.1.bcr.2")
+bazel_dep(name = "libyaml", version = "0.2.7")
+bazel_dep(name = "rules_python", version = "2.6.0-rc0")
+
+# Dev-only GCC toolchain for dual-compiler Clang + GCC verification
+bazel_dep(name = "gcc_toolchain", version = "0.13.0", dev_dependency = True)
+
+python = use_extension("@rules_python//python/extensions:python.bzl", "python")
+python.toolchain(python_version = "3.12")
+
+gcc_toolchains = use_extension("@gcc_toolchain//toolchain:module_extensions.bzl", "gcc_toolchains", dev_dependency = True)
+gcc_toolchains.toolchain(
+    name = "gcc_toolchain_x86_64",
+    target_arch = "x86_64",
+)
+use_repo(gcc_toolchains, "gcc_toolchain_x86_64", "gcc_toolchain_x86_64_16_2_0")
+
+# Built-in zero-shell source repos (instrumented GNU Make 4.4.1, GNU bc 1.08.2, GNU bash 5.3)
+linux_tools = use_extension("//:extensions.bzl", "linux_tools")
+use_repo(
+    linux_tools,
+    "rules_linux_bash",
+    "rules_linux_bc",
+    "rules_linux_gnu_make",
+    "rules_linux_toybox",
+)
+
+# Register dev target-only GCC toolchain BEFORE @llvm so:
+# - host/exec platform (no //config:compiler_gcc) ALWAYS resolves @llvm (0 host-tool rebuilds!)
+# - target linux_*_clang resolves @llvm
+# - target linux_x86_64_gcc resolves GCC 16.2.0
+register_toolchains(
+    "//platforms:gcc_x86_64_target_toolchain",
+    "//platforms:gcc_x86_64_binutils_toolchain",
+    dev_dependency = True,
+)
+
+register_toolchains(
+    "@llvm//toolchain:all",
+    "//linux/toolchains:all",
+)
+
+# Dev-only upstream Linux LTS source repositories for examples & e2e verification
+linux_source_repository = use_repo_rule("//:linux.bzl", "linux_source_repository")
+
+linux_source_repository(
+    name = "linux_6_12",
+    version = "6.12.123",
+    dev_dependency = True,
+)
+
+linux_source_repository(
+    name = "linux_6_18",
+    version = "6.18.69",
+    dev_dependency = True,
+)

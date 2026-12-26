@@ -1,0 +1,12 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "emit_bazel.py",
+    "normalize_ir.py",
+    "scan_includes.py",
+    "sync_rule.bzl",
+    "trace_kbuild.py",
+    "stubs/empty.c",
+    "stubs/empty_mod.c",
+    "stubs/empty_vmlinux_x86_64.S",
+])

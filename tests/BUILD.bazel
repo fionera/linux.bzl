@@ -1,0 +1,23 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load(":zero_shell_py_test.bzl", "zero_shell_py_test")
+
+zero_shell_py_test(
+    name = "exporter_test",
+    main = "exporter_test.py",
+    srcs = [
+        "//linux/exporter:emit_bazel.py",
+        "//linux/exporter:normalize_ir.py",
+        "//linux/exporter:scan_includes.py",
+    ],
+)
+
+cc_test(
+    name = "runner_test",
+    srcs = ["runner_test.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+    data = [
+        "//linux/tools:kbuild_exec_runner",
+        "@rules_linux_bash//:bash",
+        "@rules_linux_toybox//:toybox",
+    ],
+)

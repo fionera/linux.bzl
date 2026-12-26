@@ -1,0 +1,217 @@
+--- a/src/job.c
++++ b/src/job.c
+@@ -27,6 +27,10 @@
+ #include "os.h"
+ #include "dep.h"
+ #include "shuffle.h"
++#include <sys/file.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <errno.h>
+ 
+ /* Default shell to use.  */
+ #ifdef WINDOWS32
+@@ -1689,6 +1693,195 @@
+ 
+ /* Create a 'struct child' for FILE and start its commands running.  */
+ 
++/* rules_linux Kbuild graph tracer: inert unless GNUMAKE_GRAPH_LOG is set. */
++typedef struct {
++  char *buf;
++  size_t len;
++  size_t cap;
++} kbuild_jbuf_t;
++
++static void
++kbuild_jbuf_ensure (kbuild_jbuf_t *b, size_t extra)
++{
++  if (b->len + extra + 1 <= b->cap)
++    return;
++  size_t ncap = b->cap ? b->cap * 2 : 4096;
++  while (ncap < b->len + extra + 1)
++    ncap *= 2;
++  b->buf = xrealloc (b->buf, ncap);
++  b->cap = ncap;
++}
++
++static void
++kbuild_jbuf_raw (kbuild_jbuf_t *b, const char *s, size_t n)
++{
++  kbuild_jbuf_ensure (b, n);
++  memcpy (b->buf + b->len, s, n);
++  b->len += n;
++  b->buf[b->len] = '\0';
++}
++
++static void
++kbuild_jbuf_cstr (kbuild_jbuf_t *b, const char *s)
++{
++  kbuild_jbuf_raw (b, s, strlen (s));
++}
++
++static void
++kbuild_jbuf_str (kbuild_jbuf_t *b, const char *s)
++{
++  if (!s)
++    {
++      kbuild_jbuf_cstr (b, "null");
++      return;
++    }
++  kbuild_jbuf_raw (b, "\"", 1);
++  for (const unsigned char *p = (const unsigned char *) s; *p; ++p)
++    {
++      unsigned char c = *p;
++      if (c == '"')
++        kbuild_jbuf_raw (b, "\\\"", 2);
++      else if (c == '\\')
++        kbuild_jbuf_raw (b, "\\\\", 2);
++      else if (c == '\n')
++        kbuild_jbuf_raw (b, "\\n", 2);
++      else if (c == '\r')
++        kbuild_jbuf_raw (b, "\\r", 2);
++      else if (c == '\t')
++        kbuild_jbuf_raw (b, "\\t", 2);
++      else if (c < 0x20)
++        {
++          char esc[8];
++          int n = snprintf (esc, sizeof (esc), "\\u%04x", (unsigned int) c);
++          kbuild_jbuf_raw (b, esc, (size_t) n);
++        }
++      else
++        kbuild_jbuf_raw (b, (const char *) p, 1);
++    }
++  kbuild_jbuf_raw (b, "\"", 1);
++}
++
++static int
++kbuild_skip_env_key (const char *k, size_t n)
++{
++  static const char *const skip[] = {
++    "GNUMAKE_GRAPH_LOG", "PATH", "HOME", "TMPDIR", "PWD", "OLDPWD",
++    "SHLVL", "_", "MAKELEVEL", "MAKEFLAGS", "MFLAGS", NULL
++  };
++  for (int i = 0; skip[i]; ++i)
++    if (strlen (skip[i]) == n && memcmp (k, skip[i], n) == 0)
++      return 1;
++  return 0;
++}
++
++static void
++kbuild_log_job (struct file *file, struct commands *cmds, char **lines)
++{
++  const char *log_path = getenv ("GNUMAKE_GRAPH_LOG");
++  if (!log_path || !*log_path)
++    return;
++
++  char cwd_buf[4096];
++  const char *cwd = getcwd (cwd_buf, sizeof (cwd_buf)) ? cwd_buf : "";
++
++  kbuild_jbuf_t jb = {0, 0, 0};
++  char numbuf[64];
++  snprintf (numbuf, sizeof (numbuf), "{\"pid\":%ld,\"cwd\":", (long) getpid ());
++  kbuild_jbuf_cstr (&jb, numbuf);
++  kbuild_jbuf_str (&jb, cwd);
++  kbuild_jbuf_cstr (&jb, ",\"target\":");
++  kbuild_jbuf_str (&jb, file->name);
++  kbuild_jbuf_cstr (&jb, file->phony ? ",\"phony\":true" : ",\"phony\":false");
++  kbuild_jbuf_cstr (&jb, cmds->any_recurse ? ",\"any_recurse\":true" : ",\"any_recurse\":false");
++  kbuild_jbuf_cstr (&jb, ",\"makefile\":");
++  kbuild_jbuf_str (&jb, cmds->fileinfo.filenm);
++  snprintf (numbuf, sizeof (numbuf), ",\"lineno\":%lu,\"also_make\":[", (unsigned long) cmds->fileinfo.lineno);
++  kbuild_jbuf_cstr (&jb, numbuf);
++  int first = 1;
++  for (struct dep *d = file->also_make; d; d = d->next)
++    {
++      if (!d->file || !d->file->name)
++        continue;
++      if (!first)
++        kbuild_jbuf_raw (&jb, ",", 1);
++      first = 0;
++      kbuild_jbuf_str (&jb, d->file->name);
++    }
++  kbuild_jbuf_cstr (&jb, "],\"deps\":[");
++  first = 1;
++  for (struct dep *d = file->deps; d; d = d->next)
++    {
++      if (!d->file || !d->file->name)
++        continue;
++      if (!first)
++        kbuild_jbuf_raw (&jb, ",", 1);
++      first = 0;
++      kbuild_jbuf_cstr (&jb, "{\"name\":");
++      kbuild_jbuf_str (&jb, d->file->name);
++      kbuild_jbuf_cstr (&jb, d->file->phony ? ",\"phony\":true" : ",\"phony\":false");
++      kbuild_jbuf_cstr (&jb, d->ignore_mtime ? ",\"order_only\":true}" : ",\"order_only\":false}");
++    }
++  kbuild_jbuf_cstr (&jb, "],\"lines\":[");
++  for (unsigned int i = 0; i < cmds->ncommand_lines; ++i)
++    {
++      if (i > 0)
++        kbuild_jbuf_raw (&jb, ",", 1);
++      snprintf (numbuf, sizeof (numbuf), "{\"flags\":%u,\"cmd\":", (unsigned int) cmds->lines_flags[i]);
++      kbuild_jbuf_cstr (&jb, numbuf);
++      kbuild_jbuf_str (&jb, lines[i] ? lines[i] : "");
++      kbuild_jbuf_raw (&jb, "}", 1);
++    }
++  kbuild_jbuf_cstr (&jb, "],\"env\":{");
++  char **envp = target_environment (file, 0);
++  if (envp)
++    {
++      first = 1;
++      for (char **p = envp; *p; ++p)
++        {
++          char *eq = strchr (*p, '=');
++          if (!eq)
++            continue;
++          size_t klen = (size_t) (eq - *p);
++          if (klen == 0 || kbuild_skip_env_key (*p, klen))
++            continue;
++          if (!first)
++            kbuild_jbuf_raw (&jb, ",", 1);
++          first = 0;
++          *eq = '\0';
++          kbuild_jbuf_str (&jb, *p);
++          kbuild_jbuf_raw (&jb, ":", 1);
++          kbuild_jbuf_str (&jb, eq + 1);
++          *eq = '=';
++        }
++      for (char **p = envp; *p; ++p)
++        free (*p);
++      free (envp);
++    }
++  kbuild_jbuf_cstr (&jb, "}}\n");
++
++  int fd = open (log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
++  if (fd >= 0)
++    {
++      while (flock (fd, LOCK_EX) < 0 && errno == EINTR)
++        ;
++      size_t off = 0;
++      while (off < jb.len)
++        {
++          ssize_t w = write (fd, jb.buf + off, jb.len - off);
++          if (w <= 0)
++            {
++              if (w < 0 && errno == EINTR)
++                continue;
++              break;
++            }
++          off += (size_t) w;
++        }
++      flock (fd, LOCK_UN);
++      close (fd);
++    }
++  free (jb.buf);
++}
++
+ void
+ new_job (struct file *file)
+ {
+@@ -1829,6 +2022,7 @@
+ 
+   cmds->fileinfo.offset = 0;
+   c->command_lines = lines;
++  kbuild_log_job (file, cmds, lines);
+ 
+   /* Fetch the first command line to be run.  */
+   job_next_command (c);

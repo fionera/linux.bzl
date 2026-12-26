@@ -1,0 +1,204 @@
+"""Zero-shell native Kconfig rule with cryptographic auto.conf SHA-256 drift verification."""
+
+load("//linux:providers.bzl", "KernelConfigInfo")
+load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load(
+    "//linux/toolchains:cc_adapter.bzl",
+    "add_host_tool_shims",
+    "build_target_cc_wrapper_body",
+    "resolve_target_cc",
+)
+
+def _kernel_kconfig_impl(ctx):
+    host_tools = ctx.toolchains["//linux/toolchains:host_tools_toolchain_type"].host_tools
+    binutils_tc = ctx.toolchains["//linux/toolchains:binutils_toolchain_type"]
+    binutils_ov = binutils_tc.binutils if binutils_tc != None else None
+    target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
+
+    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
+    dot_config = ctx.actions.declare_file(obj_prefix + "/.config")
+    auto_conf = ctx.actions.declare_file(obj_prefix + "/include/config/auto.conf")
+    auto_conf_cmd = ctx.actions.declare_file(obj_prefix + "/include/config/auto.conf.cmd")
+    autoconf_h = ctx.actions.declare_file(obj_prefix + "/include/generated/autoconf.h")
+    rustc_cfg = ctx.actions.declare_file(obj_prefix + "/include/generated/rustc_cfg")
+
+    objtree_root = dot_config.dirname
+    # Determine srctree_root from Makefile in kconfig_files
+    srctree_root = ""
+    for f in ctx.files.kconfig_files:
+        if f.basename == "Makefile" and f.short_path.endswith("/Makefile") or f.short_path == "Makefile":
+            if "/" not in f.short_path or f.short_path.startswith("../") and f.short_path.count("/") == 2:
+                srctree_root = f.dirname
+                break
+    if not srctree_root:
+        srctree_root = ctx.files.kconfig_files[0].dirname
+        for f in ctx.files.kconfig_files:
+            if len(f.dirname) < len(srctree_root):
+                srctree_root = f.dirname
+
+    rel_srctree = relative_path(objtree_root, srctree_root)
+    conf_bin_rel = relative_path(objtree_root, ctx.executable.kconfig_conf.path)
+    exec_runner_rel = relative_path(objtree_root, ctx.executable._exec_runner.path)
+
+    # Merge config fragments into one seed file (pure ctx.actions.run / recipe runner — ZERO run_shell)
+    frag_rels = [relative_path(objtree_root, f.path) for f in ctx.files.fragments]
+    base_cfg = ctx.attr.base_config
+
+    recipe_lines = [
+        "set -euo pipefail",
+        "mkdir -p include/config include/generated",
+        'export srctree="' + rel_srctree + '"',
+        'export ARCH="' + ctx.attr.arch + '"',
+        'export SRCARCH="' + ctx.attr.srcarch + '"',
+        'export KERNELVERSION="' + ctx.attr.kernel_version + '"',
+        'export CC="kbuild-cc"',
+        'export LD="kbuild-ld"',
+        'export AS="kbuild-cc"',
+        'export AR="kbuild-ar"',
+        'export NM="kbuild-nm"',
+        'export OBJCOPY="kbuild-objcopy"',
+        'export READELF="kbuild-readelf"',
+        'export STRIP="kbuild-strip"',
+        'export RUSTC="false"',
+        'export BINDGEN="false"',
+        'export PAHOLE="false"',
+        'export KCONFIG_CONFIG=".config"',
+        'export KCONFIG_AUTOCONFIG="include/config/auto.conf"',
+        'export KCONFIG_AUTOHEADER="include/generated/autoconf.h"',
+        'export KCONFIG_RUSTCCFG="include/generated/rustc_cfg"',
+        'export KCONFIG_TRISTATE="include/config/tristate.conf"',
+    ]
+    if target_cc.is_clang:
+        recipe_lines.append('export LLVM="1"')
+        recipe_lines.append('export CLANG_FLAGS="-fintegrated-as"')
+    else:
+        recipe_lines.append('export CLANG_FLAGS=""')
+
+    if base_cfg in ("allnoconfig", "tinyconfig"):
+        recipe_lines.append("rm -f .seed.config && : > .seed.config")
+        if base_cfg == "tinyconfig":
+            recipe_lines.append('cat "$srctree/kernel/configs/tiny.config" >> .seed.config')
+        for fr in frag_rels:
+            recipe_lines.append('cat "' + fr + '" >> .seed.config')
+        recipe_lines.append('KCONFIG_ALLCONFIG=.seed.config "' + conf_bin_rel + '" --allnoconfig "$srctree/Kconfig"')
+    elif base_cfg == "defconfig":
+        recipe_lines.append('"' + conf_bin_rel + '" --defconfig="$srctree/arch/' + ctx.attr.srcarch + '/configs/x86_64_defconfig" "$srctree/Kconfig"')
+        for fr in frag_rels:
+            recipe_lines.append('cat "' + fr + '" >> .config')
+        recipe_lines.append('"' + conf_bin_rel + '" --olddefconfig "$srctree/Kconfig"')
+    else:
+        recipe_lines.append('cp "' + relative_path(objtree_root, ctx.file.base_config_file.path) + '" .config')
+        for fr in frag_rels:
+            recipe_lines.append('cat "' + fr + '" >> .config')
+        recipe_lines.append('"' + conf_bin_rel + '" --olddefconfig "$srctree/Kconfig"')
+
+    recipe_lines.extend([
+        'yes "" | "' + conf_bin_rel + '" --syncconfig "$srctree/Kconfig" >/dev/null || "' + conf_bin_rel + '" --syncconfig "$srctree/Kconfig"',
+        # Ensure rustc_cfg & auto.conf.cmd always exist even when CONFIG_RUST is disabled
+        '[ -f include/generated/rustc_cfg ] || : > include/generated/rustc_cfg',
+        '[ -f include/config/auto.conf.cmd ] || : > include/config/auto.conf.cmd',
+        # Reject non-hermetic Kconfig options
+        'if grep -q "^CONFIG_X86_NATIVE_CPU=y$" include/config/auto.conf; then echo "ERROR: CONFIG_X86_NATIVE_CPU=y is forbidden for hermetic builds" >&2; exit 1; fi',
+    ])
+
+    if ctx.attr.expected_config_sha256:
+        recipe_lines.append(
+            '"{runner}" --verify-autoconf include/config/auto.conf "{sha}" --sync-hint "{hint}" -- "$RL_SHIM_DIR/true"'.format(
+                runner = exec_runner_rel,
+                sha = ctx.attr.expected_config_sha256,
+                hint = ctx.attr.sync_hint,
+            ),
+        )
+
+    recipe_file = ctx.actions.declare_file(ctx.label.name + "_kconfig.sh")
+    ctx.actions.write(output = recipe_file, content = "\n".join(recipe_lines) + "\n")
+
+    args = ctx.actions.args()
+    args.add("--bash", host_tools.bash.path)
+    args.add("--recipe-file", recipe_file.path)
+    args.add("--chdir", objtree_root)
+    add_host_tool_shims(args, host_tools)
+    args.add("--wrapper", "kbuild-cc=" + build_target_cc_wrapper_body(target_cc))
+    if target_cc.ld:
+        args.add("--wrapper", "kbuild-ld=exec \"$RL_EXECROOT/" + target_cc.ld + "\" \"$@\"")
+    if target_cc.ar:
+        args.add("--wrapper", "kbuild-ar=exec \"$RL_EXECROOT/" + target_cc.ar + "\" \"$@\"")
+    if target_cc.nm:
+        args.add("--wrapper", "kbuild-nm=exec \"$RL_EXECROOT/" + target_cc.nm + "\" \"$@\"")
+    if target_cc.objcopy:
+        args.add("--wrapper", "kbuild-objcopy=exec \"$RL_EXECROOT/" + target_cc.objcopy + "\" \"$@\"")
+    if target_cc.readelf:
+        args.add("--wrapper", "kbuild-readelf=exec \"$RL_EXECROOT/" + target_cc.readelf + "\" \"$@\"")
+    if target_cc.strip:
+        args.add("--wrapper", "kbuild-strip=exec \"$RL_EXECROOT/" + target_cc.strip + "\" \"$@\"")
+    for k, v in REPRODUCIBLE_ENV.items():
+        args.add("--env", k + "=" + v)
+
+    inputs = list(ctx.files.kconfig_files) + list(ctx.files.fragments) + [recipe_file]
+    if ctx.file.base_config_file:
+        inputs.append(ctx.file.base_config_file)
+
+    ctx.actions.run(
+        executable = ctx.executable._recipe_runner,
+        tools = depset(
+            direct = [ctx.executable.kconfig_conf, ctx.executable._exec_runner],
+            transitive = [host_tools.all_files, target_cc.all_files],
+        ),
+        inputs = inputs,
+        outputs = [dot_config, auto_conf, auto_conf_cmd, autoconf_h, rustc_cfg],
+        arguments = [args],
+        mnemonic = "KernelKconfig",
+        progress_message = "Configuring Linux kernel ({} / {})".format(ctx.attr.arch, target_cc.compiler_name),
+        use_default_shell_env = False,
+    )
+
+    return [
+        DefaultInfo(files = depset([dot_config, auto_conf, auto_conf_cmd, autoconf_h, rustc_cfg])),
+        OutputGroupInfo(
+            config = depset([dot_config]),
+            auto_conf = depset([auto_conf]),
+            auto_conf_cmd = depset([auto_conf_cmd]),
+            autoconf_h = depset([autoconf_h]),
+            rustc_cfg = depset([rustc_cfg]),
+        ),
+        KernelConfigInfo(
+            config = dot_config,
+            auto_conf = auto_conf,
+            autoconf_h = autoconf_h,
+            rustc_cfg = rustc_cfg,
+            config_sha256 = ctx.attr.expected_config_sha256,
+        ),
+    ]
+
+kernel_kconfig = rule(
+    implementation = _kernel_kconfig_impl,
+    attrs = {
+        "kconfig_files": attr.label_list(allow_files = True, mandatory = True),
+        "kconfig_conf": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "fragments": attr.label_list(allow_files = True, default = []),
+        "base_config": attr.string(default = "allnoconfig"),
+        "base_config_file": attr.label(allow_single_file = True),
+        "arch": attr.string(default = "x86_64"),
+        "srcarch": attr.string(default = "x86"),
+        "kernel_version": attr.string(default = "6.12.123"),
+        "obj_prefix": attr.string(default = "obj"),
+        "expected_config_sha256": attr.string(default = ""),
+        "sync_hint": attr.string(default = "bazel run //:sync"),
+        "_recipe_runner": attr.label(
+            default = Label("//linux/tools:kbuild_recipe_runner"),
+            executable = True,
+            cfg = "exec",
+        ),
+        "_exec_runner": attr.label(
+            default = Label("//linux/tools:kbuild_exec_runner"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    toolchains = [
+        "@rules_cc//cc:toolchain_type",
+        "//linux/toolchains:host_tools_toolchain_type",
+        config_common.toolchain_type("//linux/toolchains:binutils_toolchain_type", mandatory = False),
+    ],
+    fragments = ["cpp"],
+)

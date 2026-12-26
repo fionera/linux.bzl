@@ -1,0 +1,43 @@
+load("//:linux.bzl", "linux_cc_module")
+
+package(default_visibility = ["//visibility:public"])
+
+linux_cc_module(
+    name = "ext_mod_a_6_12",
+    hdrs = ["include/ext_mod_a.h"],
+    includes = ["include"],
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    modname = "ext_mod_a",
+    srcs = [
+        "ext_mod_a_helper.c",
+        "ext_mod_a_main.c",
+    ],
+)
+
+linux_cc_module(
+    name = "ext_mod_b_6_12",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    modname = "ext_mod_b",
+    srcs = ["ext_mod_b.c"],
+    deps = [":ext_mod_a_6_12"],
+)
+
+linux_cc_module(
+    name = "ext_mod_a_6_18",
+    hdrs = ["include/ext_mod_a.h"],
+    includes = ["include"],
+    kernel = "//examples/x86_64/kernel_6_18:kernel",
+    modname = "ext_mod_a",
+    srcs = [
+        "ext_mod_a_helper.c",
+        "ext_mod_a_main.c",
+    ],
+)
+
+linux_cc_module(
+    name = "ext_mod_b_6_18",
+    kernel = "//examples/x86_64/kernel_6_18:kernel",
+    modname = "ext_mod_b",
+    srcs = ["ext_mod_b.c"],
+    deps = [":ext_mod_a_6_18"],
+)

@@ -1,0 +1,80 @@
+load(
+    ":defs.bzl",
+    "linux_binutils_override",
+    "linux_elf_btf_toolchain",
+    "linux_host_tools_toolchain",
+    "linux_make_toolchain",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+toolchain_type(name = "make_toolchain_type")
+toolchain_type(name = "host_tools_toolchain_type")
+toolchain_type(name = "elf_btf_toolchain_type")
+toolchain_type(name = "binutils_toolchain_type")
+
+linux_make_toolchain(
+    name = "default_make_impl",
+    make = "@rules_linux_gnu_make//:make",
+)
+
+toolchain(
+    name = "default_make_toolchain",
+    toolchain = ":default_make_impl",
+    toolchain_type = ":make_toolchain_type",
+)
+
+linux_host_tools_toolchain(
+    name = "default_host_tools_impl",
+    bash = "@rules_linux_bash//:bash",
+    bc = "@rules_linux_bc//:bc",
+    bzip2 = "@bzip2//:bzip2",
+    coreutils = "@rules_linux_toybox//:toybox",
+    cpio = "@cpio//:cpio",
+    gawk = "@gawk//:gawk",
+    gzip = "@gzip//:gzip",
+    openssl = "@openssl//:openssl",
+    patch = "@patch//:patch",
+    pigz = "@pigz//:pigz",
+    pkgconf = "@pkgconf//:pkg-config",
+    sed = "@sed//:sed",
+    toybox = "@rules_linux_toybox//:toybox",
+    xz = "@xz//:xz",
+    zstd = "@zstd//:zstd_cli",
+)
+
+toolchain(
+    name = "default_host_tools_toolchain",
+    toolchain = ":default_host_tools_impl",
+    toolchain_type = ":host_tools_toolchain_type",
+)
+
+linux_elf_btf_toolchain(
+    name = "default_elf_btf_impl",
+    depmod = "@kmod//:depmod",
+    libcrypto = "@openssl//:crypto",
+    libdw = "@elfutils//:dw",
+    libelf = "@elfutils//:elf",
+    pahole = "@pahole//:pahole",
+    zlib = "@zlib//:zlib",
+)
+
+toolchain(
+    name = "default_elf_btf_toolchain",
+    exec_compatible_with = ["@platforms//os:linux"],
+    toolchain = ":default_elf_btf_impl",
+    toolchain_type = ":elf_btf_toolchain_type",
+)
+
+# Default LLVM binutils supplement (exposes llvm-readelf from hermeticbuild/llvm!)
+linux_binutils_override(
+    name = "llvm_binutils_impl",
+    readelf = "@llvm//tools:llvm-readelf",
+)
+
+toolchain(
+    name = "llvm_binutils_toolchain",
+    target_compatible_with = ["//config:compiler_clang"],
+    toolchain = ":llvm_binutils_impl",
+    toolchain_type = ":binutils_toolchain_type",
+)

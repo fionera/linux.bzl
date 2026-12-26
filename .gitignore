@@ -1,0 +1,4 @@
+/bazel-*
+/.langdock
+__pycache__/
+*.pyc

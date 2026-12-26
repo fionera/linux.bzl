@@ -1,0 +1,891 @@
+"""Normalizes GNU Make GNUMAKE_GRAPH_LOG JSONL traces into a clean, toolchain-tokenized Bazel IR."""
+
+import os
+import posixpath
+import re
+import shlex
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from scan_includes import IncludeScanner
+
+_RE_FIXDEP_TAIL = re.compile(r';\s*(?:\./)?scripts/basic/fixdep\b.*$', re.DOTALL)
+_RE_SAVEDCMD = re.compile(r";\s*printf\s+'%s\\n'\s+'savedcmd_.*$", re.DOTALL)
+_RE_CMD_ECHO = re.compile(r"^\s*(?:set -e;\s*)?(?:echo\s+'[^']*';\s*)?")
+
+# Host tools that require linux_host exec_group (libelf / libdw / ELF host headers / kmod)
+_LINUX_HOST_PREFIXES = (
+    "tools/objtool/",
+    "tools/bpf/resolve_btfids/",
+    "scripts/gendwarfksyms/",
+    "scripts/mod/",
+    "scripts/sorttable",
+    "arch/x86/tools/relocs",
+    "arch/x86/entry/vdso/vdso2c",
+)
+
+_ELF_LINK_PREFIXES = (
+    "tools/objtool/",
+    "tools/bpf/resolve_btfids/",
+    "scripts/gendwarfksyms/",
+)
+
+
+def _norm(p: str) -> str:
+    n = posixpath.normpath(p)
+    if n.startswith("./"):
+        n = n[2:]
+    return n
+
+
+def _strip_make_prefix(cmd: str) -> str:
+    s = cmd.lstrip()
+    while s and s[0] in ("@", "+", "-"):
+        s = s[1:].lstrip()
+    return s
+
+
+def _is_pure_recursive_make(rec: Dict[str, Any]) -> bool:
+    """True iff this Make job is a directory-recursion wrapper invoking $(MAKE), not a leaf rule."""
+    if not rec.get("any_recurse"):
+        return False
+    target = rec.get("target", "")
+    # Leaf Kbuild rules that use `+` solely for jobserver FD forwarding (NOT sub-make recursion!)
+    if target.endswith(".ko") or target in ("vmlinux", "vmlinux.unstripped", "arch/x86/boot/bzImage", "arch/arm64/boot/Image", "arch/arm64/boot/Image.gz", "arch/arm/boot/zImage", "arch/riscv/boot/Image"):
+        return False
+    for ln in rec.get("lines", []):
+        c = _strip_make_prefix(ln.get("cmd", ""))
+        if not c or c == ":":
+            continue
+        # If the command starts directly with make / kbuild-make / $(MAKE) -f scripts/Makefile.build
+        if re.search(r'(?:^|[;&|]\s*)(?:\S*/)?make\s+-f\s+\S*scripts/Makefile\.(?:build|clean|modpost|modfinal|vmlinux)', c):
+            return True
+    return bool(rec.get("phony"))
+
+
+def _tokenize_str(s: str, replacements: List[Tuple[str, str]]) -> str:
+    out = s
+    for old, new in replacements:
+        if old and old in out:
+            out = out.replace(old, new)
+    return out
+
+
+def _neutralize_script_shebangs(cmd: str, srctree: str) -> str:
+    """Rewrites direct invocations of srctree scripts to explicit {{BASH}} / {{PYTHON3}} / {{PERL}}
+    so Linux execve() never touches /bin/sh or /usr/bin/env under PATH=/none BAZEL_SH=/none."""
+    # Match {{SRCTREE}}/<path> at start of command or after shell separator
+    def repl(m: re.Match) -> str:
+        prefix = m.group(1)
+        rel = m.group(2)
+        # Skip if already preceded by bash/sh/python/perl/gawk/awk/-f/source/.
+        before = cmd[:m.end(1)]
+        if re.search(r'(?:bash|sh|python3?|perl|g?awk|\{\{BASH\}\}|\{\{AWK\}\}|\{\{PYTHON3\}\}|\{\{PERL\}\}|-f|\.|source)\s+$', before):
+            return m.group(0)
+        abs_p = os.path.join(srctree, rel)
+        if not os.path.isfile(abs_p):
+            return m.group(0)
+        try:
+            with open(abs_p, "rb") as f:
+                first = f.readline(128).decode("utf-8", errors="ignore").strip()
+        except OSError:
+            return m.group(0)
+        if not first.startswith("#!"):
+            return m.group(0)
+        if "python" in first:
+            return f"{prefix}{{{{PYTHON3}}}} {{{{SRCTREE}}}}/{rel}"
+        if "perl" in first:
+            return f"{prefix}{{{{PERL}}}} {{{{SRCTREE}}}}/{rel}"
+        if "awk" in first:
+            return f"{prefix}{{{{AWK}}}} -f {{{{SRCTREE}}}}/{rel}"
+        if "sh" in first:
+            return f"{prefix}{{{{BASH}}}} {{{{SRCTREE}}}}/{rel}"
+        return m.group(0)
+
+    cmd = cmd.replace("/bin/false", "false").replace("/bin/true", "true")
+    return re.sub(r'(^|[;&|(\s]\s*)\{\{SRCTREE\}\}/([^\s\'"&|;()]+)', repl, cmd)
+
+
+_RE_DELETE_ON_INT = re.compile(r"^(?:\s*trap\s+'[^']*'\s+[A-Z]+;\s*)+")
+
+def _clean_kbuild_recipe_line(raw_cmd: str) -> str:
+    cmd = _strip_make_prefix(raw_cmd)
+    if not cmd or cmd in (":", "true"):
+        return ""
+    # Drop pure Kbuild .cmd bookkeeping lines (cmd_gen_objtooldep, cmd_gen_order, etc.)
+    if re.search(r'>>\s*\S*\.cmd\s*$', cmd) or cmd.startswith("{ echo ; echo ") or cmd.startswith("echo ") and " > " not in cmd and "|" not in cmd:
+        return ""
+    # Strip leading `set -e;`
+    cmd = re.sub(r"^\s*set -e;\s*", "", cmd)
+    # Strip leading Kbuild quiet/V=1 echo / colon announcements:
+    #   `: "  CC ...";`  or  `echo '# CC ...'; echo '  ...';`  or  `echo '  CC ...';`
+    for _ in range(4):
+        prev = cmd
+        cmd = re.sub(r'^\s*:\s*(?:\'[^\']*\'|"[^"]*");\s*', "", cmd)
+        # Handle `echo '...'` including escaped `'\''` single quotes inside!
+        cmd = re.sub(r"^\s*echo\s+'(?:[^']|'\\'')*';\s*", "", cmd)
+        if cmd == prev:
+            break
+    # Strip Kbuild delete-on-interrupt trap wrappers (HUP/INT/QUIT/TERM/PIPE)
+    cmd = _RE_DELETE_ON_INT.sub("", cmd)
+    # Drop Kbuild's trailing fixdep and savedcmd_*.cmd writers
+    cmd = _RE_FIXDEP_TAIL.sub("", cmd)
+    cmd = _RE_SAVEDCMD.sub("", cmd)
+    cmd = re.sub(r"^\s*printf\s+'%s\\n'\s+'(?:saved)?cmd_[^']*'\s*>\s*\S+;\s*", "", cmd)
+    cmd = re.sub(r';\s*rm -f\s+\S*\.o\.d\s*$', "", cmd)
+    cmd = cmd.strip().rstrip(";").strip()
+    if cmd in ("", ":", "true"):
+        return ""
+    return cmd
+
+
+def _try_parse_cc_compile(
+    target: str,
+    cleaned_lines: List[str],
+    srctree: str,
+) -> Optional[Dict[str, Any]]:
+    """Attempts to classify a target as a pure per-object C/Asm compile (+ optional split objtool)."""
+    if not target.endswith(".o"):
+        return None
+    # Skip hostprogs / tools / vdso / realmode / boot compressed special builds
+    if target.startswith(("tools/", "scripts/", "arch/x86/entry/vdso/", "arch/x86/realmode/rm/")):
+        return None
+    if len(cleaned_lines) != 1:
+        return None
+
+    line = cleaned_lines[0]
+    # Split optional trailing objtool invocation: `<cc cmd>; ./tools/objtool/objtool <args> <target>`
+    objtool_args: Optional[List[str]] = None
+    cc_part = line
+    ot_m = re.search(r';\s*(?:\./)?tools/objtool/objtool\s+(.+)$', line)
+    if ot_m:
+        cc_part = line[:ot_m.start()].strip()
+        ot_raw = ot_m.group(1).strip()
+        # Reject complex shell syntax after objtool
+        if any(ch in ot_raw for ch in ("|", "&&", "||", "`", "$(")):
+            return None
+        try:
+            ot_toks = shlex.split(ot_raw)
+        except ValueError:
+            return None
+        # Strip trailing target filename from objtool_args (kernel_objtool appends out_rel!)
+        if ot_toks and _norm(ot_toks[-1]) == _norm(target):
+            ot_toks = ot_toks[:-1]
+        objtool_args = ot_toks
+
+    # Reject compound shell commands inside cc_part
+    if any(ch in cc_part for ch in (";", "|", "&&", "||", ">", "<", "`", "$(")):
+        return None
+
+    try:
+        toks = shlex.split(cc_part)
+    except ValueError:
+        return None
+
+    if not toks or toks[0] != "{{CC}}":
+        return None
+
+    # Parse -c <src>, -o <out>, strip -Wp,-MMD,... / -MD / -MF / -MT
+    src_tok: Optional[str] = None
+    out_tok: Optional[str] = None
+    copts: List[str] = []
+    i = 1
+    while i < len(toks):
+        t = toks[i]
+        if t == "-c":
+            i += 1
+            continue
+        if t == "-o" and i + 1 < len(toks):
+            out_tok = toks[i + 1]
+            i += 2
+            continue
+        if t.startswith("-Wp,-MMD,") or t.startswith("-Wp,-MD,"):
+            i += 1
+            continue
+        if t in ("-MD", "-MMD"):
+            i += 1
+            continue
+        if t in ("-MF", "-MT", "-MQ") and i + 1 < len(toks):
+            i += 2
+            continue
+        if t.startswith("-fmacro-prefix-map=") or t.startswith("-fdebug-prefix-map="):
+            i += 1
+            continue
+        # Detect positional source file (.c or .S)
+        if not t.startswith("-") and t.endswith((".c", ".S", ".s")) and src_tok is None:
+            src_tok = t
+            i += 1
+            continue
+        copts.append(t)
+        i += 1
+
+    if not src_tok or not out_tok or _norm(out_tok) != _norm(target):
+        return None
+
+    if src_tok.startswith("{{SRCTREE}}/"):
+        src_tree = "src"
+        src_rel = _norm(src_tok[len("{{SRCTREE}}/"):])
+    elif src_tok.startswith("{{OBJTREE}}/"):
+        src_tree = "obj"
+        src_rel = _norm(src_tok[len("{{OBJTREE}}/"):])
+    elif not src_tok.startswith("/"):
+        cand_src = _norm(src_tok)
+        if os.path.isfile(os.path.join(srctree, cand_src)) and not cand_src.startswith("include/generated/"):
+            src_tree = "src"
+            src_rel = cand_src
+        else:
+            src_tree = "obj"
+            src_rel = cand_src
+    else:
+        return None
+
+    return {
+        "kind": "cc_object",
+        "target": _norm(target),
+        "src_tree": src_tree,
+        "src_rel": src_rel,
+        "copts": copts,
+        "objtool_args": objtool_args,
+    }
+
+
+def _try_parse_archive(target: str, cleaned_lines: List[str]) -> Optional[Dict[str, Any]]:
+    """Classifies standard Kbuild thin archive rules (`rm -f <out>; ar cDPrST <out> ...`)."""
+    if not target.endswith(".a") or target.startswith(("tools/", "scripts/")):
+        return None
+    joined = "; ".join(cleaned_lines)
+    # Pattern 1: rm -f <out>; {{AR}} cDPrST <out> <members...>
+    m = re.match(r'^(?:rm -f\s+\S+;\s*)?\{\{AR\}\}\s+([a-zA-Z]+)\s+(\S+)(?:\s+(.*))?$', joined)
+    if m:
+        ar_flags = m.group(1)
+        out_tok = _norm(m.group(2))
+        rest = (m.group(3) or "").strip()
+        if out_tok == _norm(target) and not any(ch in rest for ch in ("|", ";", "$", "`")):
+            members = [_norm(x) for x in shlex.split(rest)] if rest else []
+            return {
+                "kind": "archive",
+                "target": _norm(target),
+                "ar_flags": ar_flags,
+                "members": members,
+            }
+    # Pattern 2: printf '%s ' ... | xargs {{AR}} cDPrST <out>  (used for vmlinux.a)
+    m2 = re.match(r"^(?:rm -f\s+\S+;\s*)?printf\s+['\"][^'\"]+['\"]\s+(.*?)\s*\|\s*xargs\s+\{\{AR\}\}\s+([a-zA-Z]+)\s+(\S+)$", joined)
+    if m2:
+        items_raw = m2.group(1).strip()
+        ar_flags = m2.group(2)
+        out_tok = _norm(m2.group(3))
+        if out_tok == _norm(target) and not any(ch in items_raw for ch in ("|", ";", "$", "`")):
+            fmt_m = re.search(r"printf\s+['\"]([^'\"]+)['\"]", joined)
+            fmt = fmt_m.group(1).strip() if fmt_m else "%s"
+            members = [_norm(fmt.replace("%s", x)) for x in shlex.split(items_raw)]
+            return {
+                "kind": "archive",
+                "target": _norm(target),
+                "ar_flags": ar_flags,
+                "members": members,
+            }
+    return None
+
+
+def normalize_trace(
+    trace_path: str,
+    srctree: str,
+    objtree: str,
+    shim_dir: str,
+    tool_paths: Dict[str, str],
+    config_meta: Dict[str, Any],
+    root_targets: List[str],
+    apfs_canon_to_renamed: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Transforms GNU Make JSONL trace into a complete, reachable, cycle-free Bazel IR dict."""
+    import json
+
+    srctree_abs = os.path.abspath(srctree)
+    srctree = os.path.realpath(srctree)
+    objtree_abs = os.path.abspath(objtree)
+    objtree = os.path.realpath(objtree)
+    shim_dir = os.path.abspath(shim_dir)
+
+    # Ordered longest-first replacement table for clean tokenization
+    repls: List[Tuple[str, str]] = []
+    for tok_name, abs_p in tool_paths.items():
+        if abs_p:
+            repls.append((os.path.abspath(abs_p), "{{" + tok_name + "}}"))
+            repls.append((abs_p, "{{" + tok_name + "}}"))
+    # Shim names inside shim_dir
+    shim_map = {
+        "kbuild-cc": "{{CC}}",
+        "kbuild-ld": "{{LD}}",
+        "kbuild-ar": "{{AR}}",
+        "kbuild-nm": "{{NM}}",
+        "kbuild-objcopy": "{{OBJCOPY}}",
+        "kbuild-objdump": "{{OBJDUMP}}",
+        "kbuild-readelf": "{{READELF}}",
+        "kbuild-strip": "{{STRIP}}",
+        "kbuild-hostcc": "{{HOSTCC}}",
+        "kbuild-hostcxx": "{{HOSTCXX}}",
+        "kbuild-hostar": "{{HOSTAR}}",
+        "kbuild-hostld": "{{HOSTLD}}",
+        "kbuild-pkg-config": "{{HOSTPKG_CONFIG}}",
+        "make": "{{MAKE}}",
+        "bash": "{{BASH}}",
+        "gawk": "{{AWK}}",
+        "bc": "{{BC}}",
+        "flex": "{{FLEX}}",
+        "bison": "{{BISON}}",
+        "m4": "{{M4}}",
+        "pahole": "{{PAHOLE}}",
+        "depmod": "{{DEPMOD}}",
+        "openssl": "{{OPENSSL}}",
+    }
+    for sname, tok in shim_map.items():
+        repls.append((f"{shim_dir}/{sname}", tok))
+    for sp in {srctree, srctree_abs}:
+        repls.append((sp, "{{SRCTREE}}"))
+    for op in {objtree, objtree_abs}:
+        repls.append((op, "{{OBJTREE}}"))
+    shim_real = os.path.realpath(shim_dir)
+    if shim_real != shim_dir:
+        for sname, tok in shim_map.items():
+            repls.append((f"{shim_real}/{sname}", tok))
+    repls.sort(key=lambda kv: len(kv[0]), reverse=True)
+
+    # Also rewrite bare shim names when at command start (kbuild-cc -> {{CC}}, etc.)
+    bare_shim_re = re.compile(
+        r'(?<![A-Za-z0-9_/-])(' + "|".join(re.escape(k) for k in shim_map if k.startswith("kbuild-")) + r')(?![A-Za-z0-9_/-])'
+    )
+
+    def tok_full(s: str) -> str:
+        t = _tokenize_str(s, repls)
+        t = bare_shim_re.sub(lambda m: shim_map[m.group(1)], t)
+        return t
+
+    raw_records: List[Dict[str, Any]] = []
+    with open(trace_path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            raw_records.append(json.loads(line))
+
+    # Build ordered map of target -> normalized node (last real recipe wins if retried)
+    nodes: Dict[str, Dict[str, Any]] = {}
+    make_order: Dict[str, int] = {}
+    alias_to_owner: Dict[str, str] = {}  # secondary grouped output -> primary target
+
+    # Pre-seed kconfig outputs (produced by kernel_kconfig rule, NOT gen_action!)
+    kconfig_outputs = {
+        ".config",
+        "include/config/auto.conf",
+        "include/config/auto.conf.cmd",
+        "include/generated/autoconf.h",
+        "include/generated/rustc_cfg",
+    }
+    for ko in kconfig_outputs:
+        make_order[ko] = -1
+
+    order_idx = 0
+    for rec in raw_records:
+        if _is_pure_recursive_make(rec):
+            continue
+        cwd = os.path.abspath(rec.get("cwd", objtree))
+        raw_tgt = rec.get("target", "")
+        if not raw_tgt or rec.get("phony"):
+            continue
+        # Resolve target relative to objtree
+        if os.path.isabs(raw_tgt):
+            if raw_tgt.startswith(objtree + "/"):
+                tgt = _norm(raw_tgt[len(objtree) + 1:])
+            else:
+                continue
+        else:
+            abs_t = os.path.normpath(os.path.join(cwd, raw_tgt))
+            if abs_t.startswith(objtree + "/"):
+                tgt = _norm(abs_t[len(objtree) + 1:])
+            else:
+                tgt = _norm(raw_tgt)
+
+        if tgt in kconfig_outputs or tgt.startswith(".tmp_") or tgt.endswith(".cmd"):
+            continue
+
+        cleaned_lines: List[str] = []
+        for ln in rec.get("lines", []):
+            raw_full = tok_full(ln.get("cmd", ""))
+            # Join shell backslash-newline continuations, then split logical Make lines
+            raw_full = raw_full.replace("\\\n", " ")
+            for sub in raw_full.splitlines():
+                c = _clean_kbuild_recipe_line(sub)
+                if c:
+                    c = _neutralize_script_shebangs(c, srctree)
+                    cleaned_lines.append(c)
+
+        if not cleaned_lines:
+            continue
+
+        # Normalize Make prerequisites
+        raw_deps: List[str] = []
+        for d in rec.get("deps", []):
+            if d.get("phony"):
+                continue
+            dn = d.get("name", "")
+            if not dn or dn in ("FORCE",):
+                continue
+            if os.path.isabs(dn):
+                if dn.startswith(srctree + "/"):
+                    raw_deps.append("src:" + _norm(dn[len(srctree) + 1:]))
+                elif dn.startswith(objtree + "/"):
+                    raw_deps.append("obj:" + _norm(dn[len(objtree) + 1:]))
+            else:
+                abs_d = os.path.normpath(os.path.join(cwd, dn))
+                if abs_d.startswith(objtree + "/"):
+                    rel_d = _norm(abs_d[len(objtree) + 1:])
+                    if os.path.exists(abs_d) or rel_d in nodes or rel_d in kconfig_outputs:
+                        raw_deps.append("obj:" + rel_d)
+                    elif os.path.exists(os.path.join(srctree, rel_d)):
+                        raw_deps.append("src:" + rel_d)
+                elif abs_d.startswith(srctree + "/"):
+                    raw_deps.append("src:" + _norm(abs_d[len(srctree) + 1:]))
+
+        order_idx += 1
+        make_order[tgt] = order_idx
+
+        # If cwd is a subdirectory under objtree (e.g. tools/objtool), wrap gen_action commands with cd!
+        cwd_rel = "."
+        if cwd.startswith(objtree + "/"):
+            cwd_rel = _norm(cwd[len(objtree) + 1:])
+
+        # Classify node
+        cc_node = _try_parse_cc_compile(tgt, cleaned_lines, srctree) if cwd_rel == "." else None
+        if cc_node is not None:
+            cc_node["raw_deps"] = raw_deps
+            cc_node["order"] = order_idx
+            nodes[tgt] = cc_node
+            continue
+
+        ar_node = _try_parse_archive(tgt, cleaned_lines) if cwd_rel == "." else None
+        if ar_node is not None:
+            ar_node["raw_deps"] = raw_deps
+            ar_node["order"] = order_idx
+            nodes[tgt] = ar_node
+            continue
+
+        # Generic Kbuild action (codegen, hostprog, modpost, .ko, vmlinux, bzImage, dtbs)
+        out_rels = [tgt]
+        for am in rec.get("also_make", []):
+            am_norm = _norm(am)
+            if am_norm != tgt and am_norm not in out_rels and not am_norm.startswith(".tmp_"):
+                out_rels.append(am_norm)
+
+        # Detect implicit grouped outputs not listed in Make's also_make:
+        if tgt in ("vmlinux", "vmlinux.unstripped") and any("link-vmlinux.sh" in c for c in cleaned_lines):
+            if os.path.exists(os.path.join(objtree, "System.map")) and "System.map" not in out_rels:
+                out_rels.append("System.map")
+            if os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")) and "arch/x86/boot/compressed/vmlinux.relocs" not in out_rels:
+                out_rels.append("arch/x86/boot/compressed/vmlinux.relocs")
+        if tgt == "Module.symvers":
+            if os.path.exists(os.path.join(objtree, ".vmlinux.export.c")):
+                out_rels.append(".vmlinux.export.c")
+            # Capture every <mod>.mod.c produced by modpost!
+            for rroot, _, rfiles in os.walk(objtree):
+                for fn in sorted(rfiles):
+                    if fn.endswith(".mod.c"):
+                        rel_mc = _norm(os.path.relpath(os.path.join(rroot, fn), objtree))
+                        if rel_mc not in out_rels:
+                            out_rels.append(rel_mc)
+
+        for extra_o in out_rels[1:]:
+            make_order[extra_o] = order_idx
+            alias_to_owner[extra_o] = tgt
+
+        # Build tokenized exported env ONLY for actions invoking scripts or sub-make
+        # (cuts generated BUILD.bazel size ~8x without affecting any recipe!)
+        joined_cmds = " ".join(cleaned_lines)
+        needs_env = (
+            tgt in ("vmlinux", "vmlinux.unstripped", "include/config/kernel.release", "include/generated/compile.h", "include/generated/utsrelease.h", "include/generated/utsversion.h", "init/utsversion-tmp.h")
+            or ".sh" in joined_cmds
+            or "{{MAKE}}" in joined_cmds
+            or "mkcompile_h" in joined_cmds
+            or "setlocalversion" in joined_cmds
+            or "$" in joined_cmds
+        )
+        env_out: Dict[str, str] = {}
+        if needs_env:
+            rec_env = rec.get("env", {})
+            for ek, ev in rec_env.items():
+                if ek.startswith(("ARCH", "SRCARCH", "KBUILD_", "LINUXINCLUDE", "NOSTDINC", "CC", "LD", "AR", "NM", "OBJCOPY", "OBJDUMP", "READELF", "STRIP", "HOST", "LLVM", "CLANG_", "srctree", "objtree", "VPATH", "UTS_", "KERNEL", "VERSION", "PATCHLEVEL", "SUBLEVEL", "EXTRAVERSION", "PAHOLE", "RESOLVE_BTFIDS", "AWK", "BC", "KGZIP", "KPGZIP", "XZ", "LZ4", "ZSTD", "KBZIP2", "OBJTOOL", "CFLAGS_", "AFLAGS_", "LDFLAGS_", "KCFLAGS", "KAFLAGS", "MODLIB", "SRC")):
+                    env_out[ek] = tok_full(ev)
+
+        cmds_final = list(cleaned_lines)
+        # Special-case link-vmlinux.sh: prevent internal sub-make for init/version-timestamp.o (already a Bazel dep!)
+        if tgt in ("vmlinux", "vmlinux.unstripped") and any("link-vmlinux.sh" in c for c in cmds_final):
+            env_out["MAKE"] = "true"
+            # Ensure Makefile.postlink still uses real {{MAKE}} if invoked after link-vmlinux.sh
+            cmds_final = [re.sub(r'\btrue\s+-f\s+(\S*Makefile\.postlink)', r'{{MAKE}} -f \1', c) for c in cmds_final]
+
+        # Special-case modpost: synthesize minimal deterministic .*.o.cmd stubs if missing so sumversion.c succeeds
+        if tgt == "Module.symvers" or any("scripts/mod/modpost" in c for c in cmds_final):
+            prep_cmd = (
+                "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do "
+                "  [ -f \"$mf\" ] || continue; "
+                "  for of in $(cat \"$mf\"); do "
+                "    d=$(dirname \"$of\"); b=$(basename \"$of\"); "
+                "    [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; "
+                "  done; "
+                "done"
+            )
+            cmds_final = [prep_cmd] + cmds_final
+
+        if cwd_rel != ".":
+            cmds_final = [f"(cd {shlex.quote(cwd_rel)} && " + " && ".join(cmds_final) + ")"]
+
+        linux_host = any(tgt.startswith(p) for p in _LINUX_HOST_PREFIXES) or tgt in ("Module.symvers",)
+        link_elf = any(tgt.startswith(p) for p in _ELF_LINK_PREFIXES)
+
+        nodes[tgt] = {
+            "kind": "gen_action",
+            "target": tgt,
+            "out_rels": out_rels,
+            "cmds": cmds_final,
+            "env": env_out,
+            "raw_deps": raw_deps,
+            "linux_host": linux_host,
+            "link_host_elf_libs": link_elf,
+            "order": order_idx,
+            "cwd_rel": cwd_rel,
+        }
+
+    # Emit a clean, self-contained linux_host action for tools/objtool/objtool whenever enabled
+    if os.path.exists(os.path.join(objtree, "tools/objtool/objtool")):
+        srcarch = config_meta.get("srcarch", "x86")
+        ot_cmd = (
+            'ABS_OBJ="$PWD"; ABS_SRC="$(cd {{SRCTREE}} && pwd)"; '
+            'mkdir -p "$ABS_OBJ/tools/objtool"; '
+            '{{MAKE}} -j4 -C "$ABS_SRC/tools/objtool" O="$ABS_OBJ/tools/objtool" '
+            f'srctree="$ABS_SRC" SRCARCH={srcarch} '
+            'SHELL="$RL_SHIM_DIR/bash" CONFIG_SHELL="$RL_SHIM_DIR/bash" '
+            'HOSTCC=kbuild-hostcc HOSTCXX=kbuild-hostcxx HOSTLD=kbuild-hostld HOSTAR=kbuild-hostar '
+            'CC=kbuild-hostcc LD=kbuild-hostld AR=kbuild-hostar '
+            'HOSTPKG_CONFIG=kbuild-pkg-config PKG_CONFIG=kbuild-pkg-config AWK=gawk '
+            '"$ABS_OBJ/tools/objtool/objtool"'
+        )
+        make_order["tools/objtool/objtool"] = 0
+        nodes["tools/objtool/objtool"] = {
+            "kind": "gen_action",
+            "target": "tools/objtool/objtool",
+            "out_rels": ["tools/objtool/objtool"],
+            "cmds": [ot_cmd],
+            "env": {},
+            "raw_deps": [],
+            "linux_host": True,
+            "link_host_elf_libs": True,
+            "order": 0,
+            "cwd_rel": ".",
+        }
+
+    # Build complete set of known generated targets (including grouped secondary outputs & kconfig)
+    all_gen_targets: Set[str] = set(nodes.keys()) | set(alias_to_owner.keys()) | set(kconfig_outputs)
+
+    # Scan includes & script file references
+    scanner = IncludeScanner(
+        srctree = srctree,
+        objtree = objtree,
+        gen_targets = all_gen_targets,
+        make_order = make_order,
+        apfs_canon_to_renamed = apfs_canon_to_renamed,
+    )
+
+    apfs_renamed_to_canon = {v: k for k, v in (apfs_canon_to_renamed or {}).items()}
+
+    # Populate exact dependencies for every node
+    for tgt, node in nodes.items():
+        kind = node["kind"]
+        if kind == "cc_object":
+            src_hdrs, gen_hdrs, src_ib, gen_ib = scanner.scan_compile_unit(
+                node["src_tree"], node["src_rel"], node["copts"], tgt
+            )
+            # Also honor explicit Make prerequisites (e.g., generated .h / .c / .bin)
+            for rd in node["raw_deps"]:
+                if rd.startswith("obj:"):
+                    r = rd[4:]
+                    if r != node["src_rel"] and r in all_gen_targets and make_order.get(r, 10**9) < node["order"]:
+                        if r.endswith((".bin", ".gz", ".xz", ".zst", ".lz4", ".bz2", ".relocs", ".o")):
+                            gen_ib.add(r)
+                        else:
+                            gen_hdrs.add(r)
+                elif rd.startswith("src:"):
+                    r = rd[4:]
+                    if r != node["src_rel"]:
+                        sr = scanner._exists_src(r)
+                        if sr:
+                            src_hdrs.add(sr)
+            # If src is a generated .S/.c (e.g., piggy.S), inherit binary prerequisites of its generator!
+            if node["src_tree"] == "obj":
+                src_owner = alias_to_owner.get(node["src_rel"], node["src_rel"])
+                if src_owner in nodes:
+                    for rd in nodes[src_owner].get("raw_deps", []):
+                        if rd.startswith("obj:"):
+                            r = rd[4:]
+                            if r in all_gen_targets and r != node["src_rel"] and make_order.get(r, 10**9) < node["order"]:
+                                gen_ib.add(r)
+
+            node["src_hdrs"] = sorted(src_hdrs)
+            node["gen_deps"] = sorted(gen_hdrs)
+            node["src_incbins"] = sorted(src_ib)
+            node["gen_incbins"] = sorted(gen_ib)
+            apfs_r = {}
+            for cand in [node["src_rel"]] + node["src_hdrs"] + node["src_incbins"]:
+                if cand in apfs_renamed_to_canon:
+                    apfs_r[cand] = apfs_renamed_to_canon[cand]
+            node["apfs_restores"] = apfs_r
+
+        elif kind == "archive":
+            # Keep only members that exist as generated targets
+            node["members"] = [m for m in node["members"] if m in all_gen_targets]
+
+        elif kind == "gen_action":
+            src_deps: Set[str] = set()
+            gen_deps: Set[str] = set()
+            own_outs = set(node["out_rels"])
+
+            for rd in node["raw_deps"]:
+                if rd.startswith("src:"):
+                    sr = scanner._exists_src(rd[4:])
+                    if sr:
+                        src_deps.add(sr)
+                elif rd.startswith("obj:"):
+                    r = rd[4:]
+                    if r not in own_outs and r in all_gen_targets and make_order.get(r, 10**9) < node["order"]:
+                        gen_deps.add(r)
+
+            # Scan command tokens and env values for referenced srctree & objtree paths
+            blob = " ".join(node["cmds"]) + " " + " ".join(node["env"].values())
+            for m in re.finditer(r'\{\{SRCTREE\}\}/([^\s\'"&|;()=,:]+)', blob):
+                sr = scanner._exists_src(m.group(1))
+                if sr:
+                    src_deps.add(sr)
+            # Scan bare words for objtree generated targets (e.g., ./tools/bpf/resolve_btfids/resolve_btfids, arch/x86/tools/relocs)
+            for tok in re.findall(r'[A-Za-z0-9_./+-]+', blob):
+                nt = _norm(tok)
+                if nt in own_outs:
+                    continue
+                if nt in all_gen_targets and make_order.get(nt, 10**9) < node["order"]:
+                    gen_deps.add(nt)
+                elif "/" in nt:
+                    sr = scanner._exists_src(nt)
+                    if sr:
+                        src_deps.add(sr)
+
+            # If recipe compiles a C/S file (e.g., hostprogs, bounds.s, asm-offsets.s, vmlinux.lds, vdso, realmode), scan its includes!
+            for c in node["cmds"]:
+                if "{{CC}}" in c or "{{HOSTCC}}" in c:
+                    try:
+                        ctoks = shlex.split(c)
+                    except ValueError:
+                        ctoks = c.split()
+                    for ct in ctoks:
+                        if ct.endswith((".c", ".S", ".s", ".lds.S")):
+                            if ct.startswith("{{SRCTREE}}/"):
+                                sr = scanner._exists_src(ct[len("{{SRCTREE}}/"):])
+                                if sr:
+                                    sh, gh, sib, gib = scanner.scan_compile_unit("src", sr, ctoks, tgt)
+                                    src_deps.update(sh | sib | {sr})
+                                    gen_deps.update(gh | gib)
+                            elif not ct.startswith("-") and not ct.startswith("/"):
+                                nt = _norm(ct)
+                                if nt in all_gen_targets and make_order.get(nt, 10**9) < node["order"]:
+                                    sh, gh, sib, gib = scanner.scan_compile_unit("obj", nt, ctoks, tgt)
+                                    src_deps.update(sh | sib)
+                                    gen_deps.update(gh | gib | {nt})
+
+            # Special-case link-vmlinux.sh: needs init/version-timestamp.o (built via sub-make inside
+            # link-vmlinux.sh, so its trace order is > vmlinux!) + kallsyms/sorttable/relocs/lds
+            if tgt in ("vmlinux", "vmlinux.unstripped"):
+                if "init/version-timestamp.o" in all_gen_targets:
+                    make_order["init/version-timestamp.o"] = min(make_order.get("init/version-timestamp.o", 0), node["order"] - 1)
+                for extra_g in ("init/version-timestamp.o", "scripts/kallsyms", "scripts/sorttable", "arch/x86/tools/relocs", "vmlinux.o", "vmlinux.a", ".vmlinux.objs", "arch/x86/kernel/vmlinux.lds", ".vmlinux.export.o"):
+                    if extra_g in all_gen_targets and extra_g not in own_outs and make_order.get(extra_g, 10**9) < node["order"]:
+                        gen_deps.add(extra_g)
+                # Include headers needed when link-vmlinux.sh compiles .tmp_vmlinux*.kallsyms.S
+                for extra_s in (
+                    "scripts/link-vmlinux.sh",
+                    "scripts/mksysmap",
+                    "scripts/file-size.sh",
+                    "scripts/Makefile.vmlinux_o",
+                    "scripts/Makefile.vmlinux",
+                    "scripts/Makefile.build",
+                    "scripts/Makefile.host",
+                    "scripts/Kbuild.include",
+                    "scripts/Makefile.lib",
+                    "arch/x86/Makefile.postlink",
+                    "include/linux/compiler-version.h",
+                    "include/linux/kconfig.h",
+                    "include/linux/compiler_types.h",
+                    "include/asm-generic/bitsperlong.h",
+                    "include/uapi/asm-generic/bitsperlong.h",
+                    "arch/x86/include/uapi/asm/bitsperlong.h",
+                    "arch/x86/include/asm/bitsperlong.h",
+                ):
+                    sr = scanner._exists_src(extra_s)
+                    if sr:
+                        src_deps.add(sr)
+                # Also scan kallsyms.S includes via compiler_types.h
+                sh, gh, _, _ = scanner.scan_compile_unit(
+                    "src", "include/linux/compiler_types.h",
+                    ["-I{{SRCTREE}}/include", "-I{{SRCTREE}}/include/uapi", "-I{{SRCTREE}}/arch/x86/include", "-I{{SRCTREE}}/arch/x86/include/uapi", "-I./include/generated", "-I./arch/x86/include/generated"],
+                    tgt,
+                )
+                src_deps.update(sh)
+                gen_deps.update(gh)
+
+            # Special-case tools/objtool: needs all files under tools/objtool, tools/lib/subcmd, tools/arch/x86, tools/include
+            if tgt.startswith("tools/objtool/"):
+                for sf in scanner.src_files:
+                    if sf.startswith(("tools/objtool/", "tools/lib/", "tools/arch/", "tools/include/", "tools/scripts/", "tools/build/", "scripts/include/", "arch/x86/lib/inat.c", "arch/x86/lib/insn.c", "arch/x86/include/asm/inat", "arch/x86/include/asm/insn", "arch/x86/include/asm/orc_types.h", "arch/x86/lib/x86-opcode-map.txt", "arch/x86/tools/gen-insn-attr-x86.awk", "include/linux/objtool_types.h", "include/linux/static_call_types.h", "include/linux/compiler", "include/linux/kconfig.h")):
+                        src_deps.add(sf)
+
+            # Special-case scripts/mod/modpost: needs all scripts/mod/* + scripts/include/*
+            if tgt.startswith("scripts/mod/"):
+                for sf in scanner.src_files:
+                    if sf.startswith(("scripts/mod/", "scripts/include/", "include/linux/mod_devicetable.h", "include/linux/license.h", "include/linux/export.h", "include/uapi/linux/elf.h")):
+                        src_deps.add(sf)
+
+            # Special-case modpost invocation (Module.symvers): ensure every *.mod & *.o in modules.order is a dep
+            if tgt == "Module.symvers":
+                for extra_g in ("vmlinux.o", "modules.order", "scripts/mod/modpost"):
+                    if extra_g in all_gen_targets and extra_g not in own_outs:
+                        gen_deps.add(extra_g)
+                for g in all_gen_targets:
+                    if g.endswith(".mod") and make_order.get(g, 10**9) < node["order"]:
+                        gen_deps.add(g)
+                        mo = g[:-4] + ".o"
+                        if mo in all_gen_targets:
+                            gen_deps.add(mo)
+
+            # Always ensure kconfig outputs are available when autoconf.h/auto.conf referenced
+            if "include/generated/autoconf.h" in blob or "autoconf.h" in blob:
+                gen_deps.add("include/generated/autoconf.h")
+            if "include/config/auto.conf" in blob or tgt in ("include/config/kernel.release", "include/generated/compile.h", "include/generated/utsrelease.h", "vmlinux", "vmlinux.unstripped") or "{{SRCTREE}}/scripts/" in blob:
+                gen_deps.add("include/config/auto.conf")
+                gen_deps.add("include/generated/autoconf.h")
+
+            # Remove self outputs and keep only strict predecessors
+            gen_deps -= own_outs
+            gen_deps = {g for g in gen_deps if g in all_gen_targets and make_order.get(g, 10**9) < node["order"]}
+
+            node["src_deps"] = sorted(src_deps)
+            node["gen_deps"] = sorted(gen_deps)
+
+    # Identify all in-tree loadable .ko modules and required SDK roots
+    in_tree_kos = sorted(t for t in nodes if t.endswith(".ko"))
+    seed_roots = list(root_targets) + in_tree_kos + [
+        "vmlinux",
+        "System.map",
+        "Module.symvers",
+        "include/config/kernel.release",
+        "modules.order",
+        "modules.builtin",
+        "modules.builtin.modinfo",
+        "scripts/module.lds",
+        "scripts/mod/modpost",
+    ]
+    for opt in ("tools/objtool/objtool", "scripts/module-common.o"):
+        if opt in all_gen_targets:
+            seed_roots.append(opt)
+
+    # Backward reachability DFS
+    reachable: Set[str] = set()
+    stack = [alias_to_owner.get(r, r) for r in seed_roots if alias_to_owner.get(r, r) in nodes]
+    while stack:
+        cur = stack.pop()
+        if cur in reachable or cur not in nodes:
+            continue
+        reachable.add(cur)
+        nd = nodes[cur]
+        deps_g: List[str] = []
+        if nd["kind"] == "cc_object":
+            if nd["src_tree"] == "obj":
+                deps_g.append(nd["src_rel"])
+            deps_g.extend(nd["gen_deps"])
+            deps_g.extend(nd["gen_incbins"])
+            if nd.get("objtool_args") is not None and "tools/objtool/objtool" in nodes:
+                deps_g.append("tools/objtool/objtool")
+        elif nd["kind"] == "archive":
+            deps_g.extend(nd["members"])
+        elif nd["kind"] == "gen_action":
+            deps_g.extend(nd["gen_deps"])
+        for g in deps_g:
+            owner = alias_to_owner.get(g, g)
+            if owner in nodes and owner not in reachable:
+                stack.append(owner)
+
+    # Extract authentic external module compile/link/objtool flags for kernel_sdk!
+    mod_c_flags: List[str] = []
+    mod_a_flags: List[str] = []
+    mod_ld_flags: List[str] = []
+    mod_objtool_flags: List[str] = []
+    for t in sorted(reachable):
+        nd = nodes[t]
+        if nd["kind"] == "cc_object" and "-DMODULE" in nd["copts"]:
+            cleaned_f = [
+                f for f in nd["copts"]
+                if not f.startswith(("-DKBUILD_MODFILE=", "-DKBUILD_BASENAME=", "-DKBUILD_MODNAME="))
+            ]
+            if nd["src_rel"].endswith(".c") and not mod_c_flags:
+                mod_c_flags = cleaned_f
+                if nd.get("objtool_args"):
+                    mod_objtool_flags = list(nd["objtool_args"])
+            elif nd["src_rel"].endswith((".S", ".s")) and not mod_a_flags:
+                mod_a_flags = cleaned_f
+    if not mod_a_flags and mod_c_flags:
+        mod_a_flags = [f for f in mod_c_flags if not f.startswith("-std=")] + ["-D__ASSEMBLY__"]
+
+    for t in in_tree_kos:
+        nd = nodes[t]
+        for c in nd.get("cmds", []):
+            if "{{LD}}" in c and "-T" in c:
+                try:
+                    lt = shlex.split(c)
+                except ValueError:
+                    continue
+                i = 1
+                while i < len(lt):
+                    f = lt[i]
+                    if f in ("-r",):
+                        i += 1
+                    elif f in ("-o", "-T") and i + 1 < len(lt):
+                        i += 2
+                    elif f in ("-m", "-z") and i + 1 < len(lt):
+                        mod_ld_flags.extend([f, lt[i + 1]])
+                        i += 2
+                    elif f.startswith("-"):
+                        mod_ld_flags.append(f)
+                        i += 1
+                    else:
+                        i += 1
+                break
+        if mod_ld_flags:
+            break
+
+    # Collect minimal generated headers for kernel_sdk
+    sdk_gen_headers = sorted(
+        t for t in reachable
+        if t.startswith(("include/generated/", "include/config/", "arch/")) and t.endswith(".h")
+    )
+
+    pruned_nodes = {t: nodes[t] for t in sorted(reachable)}
+    pruned_aliases = {k: v for k, v in alias_to_owner.items() if v in pruned_nodes}
+
+    return {
+        "meta": config_meta,
+        "nodes": pruned_nodes,
+        "aliases": pruned_aliases,
+        "in_tree_kos": in_tree_kos,
+        "sdk": {
+            "module_c_flags": mod_c_flags,
+            "module_a_flags": mod_a_flags,
+            "module_ld_flags": mod_ld_flags,
+            "module_objtool_flags": mod_objtool_flags,
+            "generated_headers": sdk_gen_headers,
+            "has_objtool": "tools/objtool/objtool" in pruned_nodes,
+            "has_module_common_o": "scripts/module-common.o" in pruned_nodes,
+        },
+    }

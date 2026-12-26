@@ -1,0 +1,37 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "gnu_make_graph_trace.patch",
+])
+
+cc_binary(
+    name = "mkbuiltins_runner",
+    srcs = ["mkbuiltins_runner.c"],
+    copts = ["-O2", "-std=gnu11"],
+)
+
+cc_binary(
+    name = "kbuild_cc_runner",
+    srcs = ["kbuild_cc_runner.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)
+
+cc_binary(
+    name = "kbuild_exec_runner",
+    srcs = ["kbuild_exec_runner.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)
+
+cc_binary(
+    name = "kbuild_recipe_runner",
+    srcs = ["kbuild_recipe_runner.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)
+
+cc_binary(
+    name = "sync_launcher",
+    srcs = ["sync_launcher.c"],
+    copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
+)

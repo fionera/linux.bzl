@@ -1,0 +1,11 @@
+exports_files([
+    "apfs_collisions.bzl",
+    "bash_gen.bzl",
+    "bash_repo.bzl",
+    "bc_repo.bzl",
+    "catalog.bzl",
+    "gnu_make_repo.bzl",
+    "kconfig_gen.bzl",
+    "source_repo.bzl",
+    "toybox_repo.bzl",
+])
