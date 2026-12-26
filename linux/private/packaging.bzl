@@ -416,3 +416,90 @@ linux_initramfs = rule(
     ],
     doc = "Builds a 100% deterministic, root-owned, zero-timestamp Linux newc initramfs archive.",
 )
+
+# ---------------------------------------------------------------------------
+# 4. linux_sign_module — reproducible detached/post-build kernel module signing
+# ---------------------------------------------------------------------------
+
+def _linux_sign_module_impl(ctx):
+    sdk = ctx.attr.kernel[KernelSdkInfo]
+    sign_bin = ctx.executable.sign_file if ctx.executable.sign_file != None else sdk.sign_file
+    if sign_bin == None:
+        fail("linux_sign_module '{}': neither kernel SDK nor 'sign_file' attr provides scripts/sign-file".format(ctx.label))
+
+    has_mi = KernelModuleInfo in ctx.attr.module
+    if has_mi:
+        mi = ctx.attr.module[KernelModuleInfo]
+        if mi.kernel_label != sdk.kernel_label:
+            fail("linux_sign_module '{}': module '{}' was built for kernel '{}', not '{}'".format(
+                ctx.label,
+                ctx.attr.module.label,
+                mi.kernel_label,
+                sdk.kernel_label,
+            ))
+        in_ko = mi.ko
+        modname = mi.modname
+    else:
+        fs = ctx.attr.module[DefaultInfo].files.to_list()
+        if len(fs) != 1:
+            fail("linux_sign_module '{}': 'module' must provide a single .ko file".format(ctx.label))
+        in_ko = fs[0]
+        modname = in_ko.basename[:-3] if in_ko.basename.endswith(".ko") else ctx.label.name
+
+    out_ko = ctx.actions.declare_file(ctx.label.name + "/" + modname + ".ko")
+
+    args = ctx.actions.args()
+    args.add("--copy-in", in_ko.path + "=" + out_ko.path)
+    for k, v in REPRODUCIBLE_ENV.items():
+        args.add("--env", k + "=" + v)
+    args.add("--")
+    args.add_all([
+        sign_bin.path,
+        ctx.attr.hash_algo,
+        ctx.file.private_key.path,
+        ctx.file.certificate.path,
+        out_ko.path,
+    ])
+
+    ctx.actions.run(
+        executable = ctx.executable._exec_runner,
+        tools = [sign_bin],
+        inputs = [in_ko, ctx.file.private_key, ctx.file.certificate],
+        outputs = [out_ko],
+        arguments = [args],
+        mnemonic = "KernelSignModule",
+        progress_message = "SIGN [M] {}.ko ({})".format(modname, ctx.attr.hash_algo),
+        use_default_shell_env = False,
+    )
+
+    providers = [DefaultInfo(files = depset([out_ko]))]
+    if has_mi:
+        mi = ctx.attr.module[KernelModuleInfo]
+        providers.append(KernelModuleInfo(
+            kernel_label = mi.kernel_label,
+            modname = mi.modname,
+            ko = out_ko,
+            symvers = mi.symvers,
+            transitive_symvers = mi.transitive_symvers,
+            hdrs = mi.hdrs,
+            includes = mi.includes,
+        ))
+    return providers
+
+linux_sign_module = rule(
+    implementation = _linux_sign_module_impl,
+    attrs = {
+        "kernel": attr.label(providers = [KernelSdkInfo], mandatory = True),
+        "module": attr.label(allow_files = [".ko"], mandatory = True),
+        "private_key": attr.label(allow_single_file = True, mandatory = True),
+        "certificate": attr.label(allow_single_file = True, mandatory = True),
+        "hash_algo": attr.string(default = "sha512", values = ["sha256", "sha384", "sha512"]),
+        "sign_file": attr.label(executable = True, cfg = "exec"),
+        "_exec_runner": attr.label(
+            default = Label("//linux/tools:kbuild_exec_runner"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    doc = "Signs a built .ko module reproducibly using kernel scripts/sign-file + BCR OpenSSL.",
+)

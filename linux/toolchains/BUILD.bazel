@@ -36,6 +36,8 @@ linux_host_tools_toolchain(
     gawk = "@gawk//:gawk",
     gzip = "@gzip//:gzip",
     openssl = "@openssl//:openssl",
+    perl = "@rules_linux_perl//:perl",
+    perl_anchor = "@rules_linux_perl//:lib/strict.pm",
     patch = "@patch//:patch",
     pigz = "@pigz//:pigz",
     pkgconf = "@pkgconf//:pkg-config",

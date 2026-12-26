@@ -68,9 +68,10 @@ def _setup_sealed_shim_dir(
     os.makedirs(shim_dir, exist_ok=True)
     bash_abs = _resolve_rf(rf_root, host_tools["bash"])
 
-    # Always link bash & sh -> hermetic GNU Bash 5.3
+    # Always link bash & sh -> hermetic GNU Bash 5.3, and python3 -> hermetic rules_python
     for nm in ("bash", "sh"):
         os.symlink(bash_abs, os.path.join(shim_dir, nm))
+    os.symlink(os.path.abspath(sys.executable), os.path.join(shim_dir, "python3"))
 
     # Coreutils multicall
     cu_abs = _resolve_rf(rf_root, host_tools["coreutils"])
@@ -110,7 +111,7 @@ def _setup_sealed_shim_dir(
         "lex": host_tools["flex"],
         "bison": host_tools["bison"],
         "yacc": host_tools["bison"],
-        "pahole": host_tools["pahole"],
+        # pahole wrapped below with deterministic -j1
         "depmod": host_tools["depmod"],
     }
     resolved_tools: Dict[str, str] = {"BASH": bash_abs}
@@ -133,6 +134,10 @@ def _setup_sealed_shim_dir(
     z_libs = " ".join(_resolve_rf(rf_root, l) for l in host_tools["zlib_libs"])
     cr_incs = " ".join("-I" + _resolve_rf(rf_root, d) for d in host_tools["crypto_incs"])
     cr_libs = " ".join(_resolve_rf(rf_root, l) for l in host_tools["crypto_libs"])
+    elf_sys = " ".join("-isystem" + _resolve_rf(rf_root, d) for d in host_tools["libelf_incs"])
+    dw_sys = " ".join("-isystem" + _resolve_rf(rf_root, d) for d in host_tools["libdw_incs"])
+    z_sys = " ".join("-isystem" + _resolve_rf(rf_root, d) for d in host_tools["zlib_incs"])
+    cr_sys = " ".join("-isystem" + _resolve_rf(rf_root, d) for d in host_tools["crypto_incs"])
 
     pkg_body = f"""want_cflags=0; want_libs=0; want_exists=0; want_modver=0; pkgs=""
 for a in "$@"; do
@@ -175,6 +180,32 @@ done
 echo "$out"
 """
     _write_exec_script(os.path.join(shim_dir, "kbuild-pkg-config"), bash_abs, pkg_body)
+    pahole_abs = _resolve_rf(rf_root, host_tools["pahole"])
+    resolved_tools["PAHOLE"] = pahole_abs
+    pahole_body = f"""ARGS=()
+for a in "$@"; do
+  case "$a" in
+    -j|-j[0-9]*) ARGS+=("-j1") ;;
+    *) ARGS+=("$a") ;;
+  esac
+done
+exec {shlex.quote(pahole_abs)} "${{ARGS[@]}}"
+"""
+    _write_exec_script(os.path.join(shim_dir, "pahole"), bash_abs, pahole_body)
+    perl_abs = _resolve_rf(rf_root, host_tools["perl"])
+    perl_root_abs = _resolve_rf(rf_root, host_tools["perl_root"])
+    resolved_tools["PERL"] = perl_abs
+    p5l_dirs = [
+        "lib", "dist/PathTools", "dist/PathTools/lib", "dist/Exporter/lib",
+        "dist/constant/lib", "dist/Carp/lib", "cpan/Getopt-Long/lib",
+        "cpan/File-Path/lib", "cpan/Text-Tabs/lib", "ext/File-Find/lib",
+    ]
+    p5l = ":".join(os.path.join(perl_root_abs, d) for d in p5l_dirs)
+    _write_exec_script(
+        os.path.join(shim_dir, "perl"),
+        bash_abs,
+        f'export PERL5LIB={shlex.quote(p5l)}\nexec {shlex.quote(perl_abs)} "$@"',
+    )
 
     # Relocate exec HOSTCC / HOSTCXX flags to absolute runfiles paths
     def reloc_flags(fls: List[str]) -> List[str]:
@@ -205,11 +236,21 @@ echo "$out"
     cf_q = " ".join(shlex.quote(x) for x in exec_cf)
     lf_q = " ".join(shlex.quote(x) for x in exec_lf)
     hostcc_body = f"""COMPILE_ONLY=0
-for a in "$@"; do case "$a" in -c|-E|-S) COMPILE_ONLY=1 ;; esac; done
+NEW_ARGS=()
+for a in "$@"; do
+  case "$a" in
+    -c|-E|-S) COMPILE_ONLY=1; NEW_ARGS+=("$a") ;;
+    -lelf) NEW_ARGS+=({elf_libs} {z_libs}) ;;
+    -ldw) NEW_ARGS+=({dw_libs} {elf_libs} {z_libs}) ;;
+    -lz) NEW_ARGS+=({z_libs}) ;;
+    -lcrypto) NEW_ARGS+=({cr_libs}) ;;
+    *) NEW_ARGS+=("$a") ;;
+  esac
+done
 if [ "$COMPILE_ONLY" = 1 ]; then
-  exec {shlex.quote(exec_cc_abs)} {cf_q} "$@" -Wno-unknown-warning-option
+  exec {shlex.quote(exec_cc_abs)} {cf_q} "${{NEW_ARGS[@]}}" {elf_sys} {dw_sys} {z_sys} {cr_sys} -Wno-unknown-warning-option
 else
-  exec {shlex.quote(exec_cc_abs)} {cf_q} {lf_q} "$@" -Wno-unknown-warning-option {elf_libs} {z_libs} -lpthread
+  exec {shlex.quote(exec_cc_abs)} {cf_q} {lf_q} "${{NEW_ARGS[@]}}" {elf_sys} {dw_sys} {z_sys} {cr_sys} -Wno-unknown-warning-option {elf_libs} {z_libs} -lpthread -ldl
 fi
 """
     _write_exec_script(os.path.join(shim_dir, "kbuild-hostcc"), bash_abs, hostcc_body)
@@ -249,11 +290,13 @@ fi
         empty_vm_s = _resolve_rf(rf_root, host_tools[stub_key_map.get(cfg["srcarch"], "stub_vmlinux_x86_64_s")])
         stub_env = {"PATH": shim_dir, "HOME": stubs_dir}
         arch_stub_flags = ["-mabi=lp64", "-march=rv64imac"] if cfg["srcarch"] == "riscv" else []
-        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_c, "-o", stub_empty_o], env=stub_env, check=True)
-        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_mod_c, "-o", stub_mod_o], env=stub_env, check=True)
+        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-g", "-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_c, "-o", stub_empty_o], env=stub_env, check=True)
+        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-g", "-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_mod_c, "-o", stub_mod_o], env=stub_env, check=True)
         vm_o = os.path.join(stubs_dir, "empty_vmlinux.o")
-        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-c", empty_vm_s, "-o", vm_o], env=stub_env, check=True)
-        subprocess.run([t_ld, "-o", stub_vmlinux, vm_o], env=stub_env, check=True)
+        subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-g", "-c", empty_vm_s, "-o", vm_o], env=stub_env, check=True)
+        subprocess.run([t_ld, "-o", stub_vmlinux, vm_o, stub_empty_o], env=stub_env, check=True)
+        # Embed a valid minimal .BTF section in stub_vmlinux so BTF [M] --btf_base vmlinux works during stub-CC sync!
+        subprocess.run([pahole_abs, "-J", "-j1", stub_vmlinux], env=dict(stub_env, LLVM_OBJCOPY=t_objcopy), check=True)
 
         # Fast stub-CC: runs REAL compiler for probes, .s offsets, .lds, vdso/realmode/boot, hostprogs;
         # stubs normal kernel .o compiles (4x-40x speedup, 100% identical Kbuild DAG!)
@@ -278,7 +321,7 @@ for a in "$@"; do
   esac
 done
 case "$OUT" in
-  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*.nvhe.o|*.pi.o|*arch/arm64/kvm/hyp/nvhe/*|*arch/arm64/kernel/pi/*|*arch/x86/boot/*|*arch/arm64/boot/*|*arch/arm/boot/*|*arch/riscv/boot/*|*.dtb*|*.dtbo*|*.dts*|*scripts/*|*tools/*|*.mod.o) PASS=1 ;;
+  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*.nvhe.o|*.pi.o|*arch/arm64/kvm/hyp/nvhe/*|*arch/arm64/kernel/pi/*|*arch/x86/boot/*|*arch/arm64/boot/*|*arch/arm/boot/*|*arch/riscv/boot/*|*.dtb*|*.dtbo*|*.dts*|*scripts/*|*tools/*|*kernel/module/version.o|*.mod.o) PASS=1 ;;
 esac
 if [ "$PASS" = 1 ] || [ "$IS_C" = 0 ]; then
   exec {shlex.quote(t_cc)} {t_pref_q} "$@"
@@ -406,7 +449,7 @@ def run_single_config(
             "BISON_PKGDATADIR": os.path.join(os.path.dirname(os.path.dirname(tool_paths["BISON"])), "data"),
             "RUSTC": "false",
             "BINDGEN": "false",
-            "PAHOLE": "false",
+            "PAHOLE": "pahole",
             "KCONFIG_CONFIG": ".config",
             "KCONFIG_AUTOCONFIG": "include/config/auto.conf",
             "KCONFIG_AUTOHEADER": "include/generated/autoconf.h",
@@ -488,6 +531,7 @@ def run_single_config(
             "YACC=bison",
             "AWK=gawk",
             "BC=bc",
+            "PAHOLE=pahole",
             "V=0",
         ]
         if cfg["compiler"] == "clang":

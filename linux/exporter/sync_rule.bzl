@@ -174,6 +174,8 @@ def _linux_kernel_sync_impl(ctx):
         "zstd": host_tools.zstd.short_path,
         "cpio": host_tools.cpio.short_path,
         "openssl": host_tools.openssl.short_path,
+        "perl": host_tools.perl.short_path,
+        "perl_root": host_tools.perl_root_rf,
         "make": make_info.make.short_path,
         "m4": m4_tc.m4_tool.executable.short_path,
         "flex": flex_tc.flex_tool.executable.short_path,

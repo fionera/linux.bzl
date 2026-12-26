@@ -253,8 +253,38 @@ def resolve_exec_host_cc(ctx, exec_group_name = None, cc_toolchain = None):
 def shell_quote(s):
     return "'" + s.replace("'", "'\"'\"'") + "'"
 
-def build_host_cc_wrapper_body(exec_cc, extra_inc_dirs = [], extra_libs = []):
-    """Builds a POSIX bash wrapper body for HOSTCC that handles relative paths from any cwd."""
+
+PERL_STDLIB_SUBDIRS = [
+    "lib",
+    "dist/PathTools",
+    "dist/PathTools/lib",
+    "dist/Exporter/lib",
+    "dist/constant/lib",
+    "dist/Carp/lib",
+    "cpan/Getopt-Long/lib",
+    "cpan/File-Path/lib",
+    "cpan/Text-Tabs/lib",
+    "ext/File-Find/lib",
+]
+
+def build_perl_wrapper_body(host_tools):
+    """Builds a wrapper around source-built miniperl setting PERL5LIB to its pure-Perl stdlib."""
+    p5l = ":".join(["$RL_EXECROOT/" + host_tools.perl_root + "/" + d for d in PERL_STDLIB_SUBDIRS])
+    return 'export PERL5LIB="' + p5l + '"\nexec "$RL_EXECROOT/' + host_tools.perl.path + '" "$@"'
+
+def build_pahole_wrapper_body(pahole_path):
+    """Builds a deterministic pahole wrapper forcing -j1 for reproducible BTF."""
+    return """ARGS=()
+for a in "$@"; do
+  case "$a" in
+    -j|-j[0-9]*) ARGS+=("-j1") ;;
+    *) ARGS+=("$a") ;;
+  esac
+done
+exec "$RL_EXECROOT/""" + pahole_path + """" "${ARGS[@]}" """
+
+def build_host_cc_wrapper_body(exec_cc, extra_inc_dirs = [], extra_libs = [], lib_map = None):
+    """Builds a POSIX bash wrapper body for HOSTCC that handles relative paths and translates -lelf/-ldw/-lz/-lcrypto to BCR static libs."""
     # Notice: inside kbuild_recipe_runner, $RL_EXECROOT is the absolute execroot!
     # Relocate execroot-relative paths in cflags/ldflags via $RL_EXECROOT so HOSTCC works after cd!
     def reloc(fl):
@@ -291,23 +321,39 @@ def build_host_cc_wrapper_body(exec_cc, extra_inc_dirs = [], extra_libs = []):
             out.append(reloc(fl))
         return out
 
-    cf = reloc_list(exec_cc.cflags) + ["-I$RL_EXECROOT/" + d for d in extra_inc_dirs]
+    cf = reloc_list(exec_cc.cflags)
+    extra_sys = ["-isystem$RL_EXECROOT/" + d for d in extra_inc_dirs]
     lf = reloc_list(exec_cc.ldflags)
     extra_l = ["$RL_EXECROOT/" + lib for lib in extra_libs]
 
-    # Detect compile-only (-c / -E / -S) vs link invocation in the wrapper so we don't pass link flags to -c!
+    # Detect compile-only (-c / -E / -S) vs link invocation and translate -lelf/-ldw/-lz/-lcrypto to BCR static .a archives!
+    lm = lib_map or {}
+    def _arr_lit(paths):
+        return " ".join(['"$RL_EXECROOT/' + p + '"' for p in paths])
     lines = [
         'COMPILE_ONLY=0',
-        'for a in "$@"; do case "$a" in -c|-E|-S) COMPILE_ONLY=1 ;; esac; done',
+        'NEW_ARGS=()',
+        'for a in "$@"; do',
+        '  case "$a" in',
+        '    -c|-E|-S) COMPILE_ONLY=1; NEW_ARGS+=("$a") ;;',
+    ]
+    for flag_name, paths in sorted(lm.items()):
+        if paths:
+            lines.append('    ' + flag_name + ') NEW_ARGS+=(' + _arr_lit(paths) + ') ;;')
+    lines.extend([
+        '    *) NEW_ARGS+=("$a") ;;',
+        '  esac',
+        'done',
         'CFLAGS_ARR=(' + " ".join(['"' + x.replace('"', '\\"') + '"' for x in cf]) + ')',
         'LDFLAGS_ARR=(' + " ".join(['"' + x.replace('"', '\\"') + '"' for x in lf]) + ')',
+        'EXTRASYS_ARR=(' + " ".join(['"' + x.replace('"', '\\"') + '"' for x in extra_sys]) + ')',
         'EXTRALIBS_ARR=(' + " ".join(['"' + x.replace('"', '\\"') + '"' for x in extra_l]) + ')',
         'if [ "$COMPILE_ONLY" = "1" ]; then',
-        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "$@" -Wno-unknown-warning-option',
+        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "${NEW_ARGS[@]}" "${EXTRASYS_ARR[@]}" -Wno-unknown-warning-option',
         'else',
-        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "${LDFLAGS_ARR[@]}" "$@" -Wno-unknown-warning-option "${EXTRALIBS_ARR[@]}" -lpthread',
+        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "${LDFLAGS_ARR[@]}" "${NEW_ARGS[@]}" "${EXTRASYS_ARR[@]}" -Wno-unknown-warning-option "${EXTRALIBS_ARR[@]}" -lpthread -ldl',
         'fi',
-    ]
+    ])
     return "\n".join(lines)
 
 def build_target_cc_wrapper_body(target_cc):

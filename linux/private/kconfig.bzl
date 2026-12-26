@@ -2,6 +2,7 @@
 
 load("//linux:providers.bzl", "KernelConfigInfo")
 load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load("//linux/toolchains:exec_groups.bzl", "LINUX_HOST_EXEC_GROUPS")
 load(
     "//linux/toolchains:cc_adapter.bzl",
     "add_host_tool_shims",
@@ -10,7 +11,9 @@ load(
 )
 
 def _kernel_kconfig_impl(ctx):
-    host_tools = ctx.toolchains["//linux/toolchains:host_tools_toolchain_type"].host_tools
+    eg_tcs = ctx.exec_groups["linux_host"].toolchains
+    host_tools = eg_tcs["//linux/toolchains:host_tools_toolchain_type"].host_tools
+    elf_btf = eg_tcs["//linux/toolchains:elf_btf_toolchain_type"].elf_btf
     binutils_tc = ctx.toolchains["//linux/toolchains:binutils_toolchain_type"]
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
@@ -61,7 +64,7 @@ def _kernel_kconfig_impl(ctx):
         'export STRIP="kbuild-strip"',
         'export RUSTC="false"',
         'export BINDGEN="false"',
-        'export PAHOLE="false"',
+        'export PAHOLE="pahole"',
         'export KCONFIG_CONFIG=".config"',
         'export KCONFIG_AUTOCONFIG="include/config/auto.conf"',
         'export KCONFIG_AUTOHEADER="include/generated/autoconf.h"',
@@ -108,6 +111,7 @@ def _kernel_kconfig_impl(ctx):
         '[ -f include/config/auto.conf.cmd ] || : > include/config/auto.conf.cmd',
         # Reject non-hermetic Kconfig options
         'if grep -q "^CONFIG_X86_NATIVE_CPU=y$" include/config/auto.conf; then echo "ERROR: CONFIG_X86_NATIVE_CPU=y is forbidden for hermetic builds" >&2; exit 1; fi',
+        'if grep -q "^CONFIG_MODULE_SIG=y$" include/config/auto.conf && grep -q "^CONFIG_MODULE_SIG_KEY=\"certs/signing_key.pem\"$" include/config/auto.conf; then echo "ERROR: Ephemeral certs/signing_key.pem auto-generation is forbidden for reproducible builds. Set CONFIG_MODULE_SIG_KEY=\"\" and use linux_sign_module(), or pin a deterministic key." >&2; exit 1; fi',
     ])
 
     if ctx.attr.expected_config_sha256:
@@ -126,7 +130,7 @@ def _kernel_kconfig_impl(ctx):
     args.add("--bash", host_tools.bash.path)
     args.add("--recipe-file", recipe_file.path)
     args.add("--chdir", objtree_root)
-    add_host_tool_shims(args, host_tools)
+    add_host_tool_shims(args, host_tools, elf_btf = elf_btf)
     args.add("--wrapper", "kbuild-cc=" + build_target_cc_wrapper_body(target_cc))
     if target_cc.ld:
         args.add("--wrapper", "kbuild-ld=exec \"$RL_EXECROOT/" + target_cc.ld + "\" \"$@\"")
@@ -149,9 +153,10 @@ def _kernel_kconfig_impl(ctx):
 
     ctx.actions.run(
         executable = ctx.executable._recipe_runner,
+        exec_group = "linux_host",
         tools = depset(
             direct = [ctx.executable.kconfig_conf, ctx.executable._exec_runner],
-            transitive = [host_tools.all_files, target_cc.all_files],
+            transitive = [host_tools.all_files, elf_btf.all_files, target_cc.all_files],
         ),
         inputs = inputs,
         outputs = [dot_config, auto_conf, auto_conf_cmd, autoconf_h, rustc_cfg],
@@ -183,7 +188,7 @@ kernel_kconfig = rule(
     implementation = _kernel_kconfig_impl,
     attrs = {
         "kconfig_files": attr.label_list(allow_files = True, mandatory = True),
-        "kconfig_conf": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "kconfig_conf": attr.label(executable = True, cfg = config.exec("linux_host"), mandatory = True),
         "fragments": attr.label_list(allow_files = True, default = []),
         "base_config": attr.string(default = "allnoconfig"),
         "base_config_file": attr.label(allow_single_file = True),
@@ -196,12 +201,12 @@ kernel_kconfig = rule(
         "_recipe_runner": attr.label(
             default = Label("//linux/tools:kbuild_recipe_runner"),
             executable = True,
-            cfg = "exec",
+            cfg = config.exec("linux_host"),
         ),
         "_exec_runner": attr.label(
             default = Label("//linux/tools:kbuild_exec_runner"),
             executable = True,
-            cfg = "exec",
+            cfg = config.exec("linux_host"),
         ),
     },
     toolchains = [
@@ -209,5 +214,6 @@ kernel_kconfig = rule(
         "//linux/toolchains:host_tools_toolchain_type",
         config_common.toolchain_type("//linux/toolchains:binutils_toolchain_type", mandatory = False),
     ],
+    exec_groups = LINUX_HOST_EXEC_GROUPS,
     fragments = ["cpp"],
 )

@@ -8,6 +8,7 @@ LINUX_HOST_TOOLCHAINS = [
     "@rules_m4//m4:toolchain_type",
     "@rules_flex//flex:toolchain_type",
     "@rules_bison//bison:toolchain_type",
+    "@rules_python//python:toolchain_type",
 ]
 
 LINUX_HOST_EXEC_GROUPS = {

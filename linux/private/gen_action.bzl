@@ -13,6 +13,8 @@ load(
     "//linux/toolchains:cc_adapter.bzl",
     "add_host_tool_shims",
     "build_host_cc_wrapper_body",
+    "build_pahole_wrapper_body",
+    "build_perl_wrapper_body",
     "build_target_cc_wrapper_body",
     "resolve_target_cc",
 )
@@ -30,6 +32,7 @@ def _kernel_gen_action_impl(ctx):
         m4_tc = eg_tcs["@rules_m4//m4:toolchain_type"].m4_toolchain
         flex_tc = eg_tcs["@rules_flex//flex:toolchain_type"].flex_toolchain
         bison_tc = eg_tcs["@rules_bison//bison:toolchain_type"].bison_toolchain
+        py_tc = eg_tcs["@rules_python//python:toolchain_type"].py3_runtime
         recipe_runner = ctx.executable._linux_recipe_runner
     else:
         host_tools = ctx.toolchains["//linux/toolchains:host_tools_toolchain_type"].host_tools
@@ -38,6 +41,7 @@ def _kernel_gen_action_impl(ctx):
         m4_tc = ctx.toolchains["@rules_m4//m4:toolchain_type"].m4_toolchain
         flex_tc = ctx.toolchains["@rules_flex//flex:toolchain_type"].flex_toolchain
         bison_tc = ctx.toolchains["@rules_bison//bison:toolchain_type"].bison_toolchain
+        py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
         recipe_runner = ctx.executable._recipe_runner
 
     binutils_tc = ctx.toolchains["//linux/toolchains:binutils_toolchain_type"]
@@ -95,6 +99,8 @@ def _kernel_gen_action_impl(ctx):
             .replace("{{PAHOLE}}", "pahole")
             .replace("{{DEPMOD}}", "depmod")
             .replace("{{OPENSSL}}", "openssl")
+            .replace("{{PYTHON3}}", "python3")
+            .replace("{{PERL}}", "perl")
         )
 
     # Build recipe script executed directly by hermetic GNU Bash 5.3 (ZERO run_shell!)
@@ -131,6 +137,7 @@ def _kernel_gen_action_impl(ctx):
     host_lib_files = depset()
     hostcc_extra_incs = []
     hostcc_extra_libs = []
+    hostcc_lib_map = {}
     pkg_cfg_body = ""
     if elf_btf != None:
         elf_i, elf_l, elf_f = extract_cc_info_libs_and_incs([elf_btf.libelf_cc])
@@ -139,8 +146,14 @@ def _kernel_gen_action_impl(ctx):
         cr_i, cr_l, cr_f = extract_cc_info_libs_and_incs([elf_btf.libcrypto_cc])
         host_lib_files = depset(transitive = [elf_f, dw_f, z_f, cr_f, elf_btf.all_files])
         pkg_cfg_body = build_pkg_config_wrapper_body(elf_i, elf_l, dw_i, dw_l, z_i, z_l, cr_i, cr_l)
+        hostcc_extra_incs = elf_i + dw_i + z_i + cr_i
+        hostcc_lib_map = {
+            "-lelf": elf_l + z_l,
+            "-ldw": dw_l + elf_l + z_l,
+            "-lz": z_l,
+            "-lcrypto": cr_l,
+        }
         if ctx.attr.link_host_elf_libs:
-            hostcc_extra_incs = elf_i + z_i
             hostcc_extra_libs = elf_l + z_l
 
     args = ctx.actions.args()
@@ -156,9 +169,13 @@ def _kernel_gen_action_impl(ctx):
         m4_tc = m4_tc,
         elf_btf = elf_btf,
     )
+    args.add("--shim", "python3=" + py_tc.interpreter.path)
+    args.add("--wrapper", "perl=" + build_perl_wrapper_body(host_tools))
     args.add("--wrapper", "kbuild-cc=" + build_target_cc_wrapper_body(target_cc))
-    args.add("--wrapper", "kbuild-hostcc=" + build_host_cc_wrapper_body(exec_cc, hostcc_extra_incs, hostcc_extra_libs))
-    args.add("--wrapper", "kbuild-hostcxx=" + build_host_cc_wrapper_body(exec_cc, hostcc_extra_incs, hostcc_extra_libs))
+    args.add("--wrapper", "kbuild-hostcc=" + build_host_cc_wrapper_body(exec_cc, hostcc_extra_incs, hostcc_extra_libs, hostcc_lib_map))
+    args.add("--wrapper", "kbuild-hostcxx=" + build_host_cc_wrapper_body(exec_cc, hostcc_extra_incs, hostcc_extra_libs, hostcc_lib_map))
+    if elf_btf != None:
+        args.add("--wrapper", "pahole=" + build_pahole_wrapper_body(elf_btf.pahole.path))
     if exec_cc.ar:
         args.add("--wrapper", "kbuild-hostar=exec \"$RL_EXECROOT/" + exec_cc.ar + "\" \"$@\"")
         args.add("--wrapper", "llvm-ar=exec \"$RL_EXECROOT/" + exec_cc.ar + "\" \"$@\"")
@@ -215,6 +232,7 @@ def _kernel_gen_action_impl(ctx):
             m4_tc.all_files,
             flex_tc.all_files,
             bison_tc.all_files,
+            depset([py_tc.interpreter], transitive = [py_tc.files]),
             target_cc.all_files,
             exec_cc.all_files,
             host_lib_files,
@@ -291,6 +309,7 @@ kernel_gen_action = rule(
         "@rules_m4//m4:toolchain_type",
         "@rules_flex//flex:toolchain_type",
         "@rules_bison//bison:toolchain_type",
+        "@rules_python//python:toolchain_type",
         config_common.toolchain_type("//linux/toolchains:binutils_toolchain_type", mandatory = False),
     ],
     exec_groups = LINUX_HOST_EXEC_GROUPS,

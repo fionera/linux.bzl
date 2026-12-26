@@ -1,0 +1,2 @@
+obj-m := legacy_drv.o
+ccflags-y += -DLEGACY_DRV_BANNER=\"rules_linux_kbuild\"

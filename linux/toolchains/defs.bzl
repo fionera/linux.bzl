@@ -29,6 +29,9 @@ LinuxHostToolsToolchainInfo = provider(
         "zstd": "File: zstd executable.",
         "cpio": "File: cpio executable.",
         "openssl": "File: openssl CLI executable.",
+        "perl": "File: source-built miniperl executable.",
+        "perl_root": "str: execroot-relative root of @rules_linux_perl stdlib.",
+        "perl_root_rf": "str: runfiles-relative root of @rules_linux_perl stdlib.",
         "all_files": "depset[File]: all host tool binaries and runfiles.",
     },
 )
@@ -92,6 +95,7 @@ def _linux_host_tools_toolchain_impl(ctx):
         ctx.attr.zstd,
         ctx.attr.cpio,
         ctx.attr.openssl,
+        ctx.attr.perl,
     ]
     all_files = depset(
         direct = [t[DefaultInfo].files_to_run.executable for t in tools],
@@ -113,6 +117,9 @@ def _linux_host_tools_toolchain_impl(ctx):
         zstd = ctx.executable.zstd,
         cpio = ctx.executable.cpio,
         openssl = ctx.executable.openssl,
+        perl = ctx.executable.perl,
+        perl_root = ctx.file.perl_anchor.dirname.rsplit("/", 1)[0],
+        perl_root_rf = ctx.file.perl_anchor.short_path.rsplit("/", 2)[0],
         all_files = all_files,
     )
     return [platform_common.ToolchainInfo(host_tools = info)]
@@ -135,6 +142,8 @@ linux_host_tools_toolchain = rule(
         "zstd": attr.label(executable = True, cfg = "exec", mandatory = True),
         "cpio": attr.label(executable = True, cfg = "exec", mandatory = True),
         "openssl": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "perl": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "perl_anchor": attr.label(allow_single_file = True, cfg = "exec", mandatory = True),
     },
 )
 

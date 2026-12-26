@@ -24,6 +24,8 @@ _LINUX_HOST_PREFIXES = (
     "arch/arm64/kvm/hyp/nvhe/gen-hyprel",
     "arch/arm64/kvm/hyp/nvhe/hyp-reloc.S",
     "arch/arm64/kernel/pi/",
+    "scripts/sign-file",
+    "certs/extract-cert",
 )
 
 _ELF_LINK_PREFIXES = (
@@ -161,7 +163,10 @@ def _try_parse_cc_compile(
         "arch/riscv/kernel/vdso/",
     )):
         return None
-    if len(cleaned_lines) != 1:
+    symver_raw_cmd: Optional[str] = None
+    if len(cleaned_lines) == 2 and cleaned_lines[1].startswith("if {{NM}} ") and " __export_symbol_" in cleaned_lines[1] and ".cmd" in cleaned_lines[1]:
+        symver_raw_cmd = re.sub(r"-Wp,-MMD,\S+\s*", "", cleaned_lines[1])
+    elif len(cleaned_lines) != 1:
         return None
 
     line = cleaned_lines[0]
@@ -257,6 +262,7 @@ def _try_parse_cc_compile(
         "src_rel": src_rel,
         "copts": copts,
         "objtool_args": objtool_args,
+        "symver_raw_cmd": symver_raw_cmd,
     }
 
 
@@ -383,6 +389,22 @@ def normalize_trace(
     nodes: Dict[str, Dict[str, Any]] = {}
     make_order: Dict[str, int] = {}
     alias_to_owner: Dict[str, str] = {}  # secondary grouped output -> primary target
+
+    # Parse include/config/auto.conf to detect BTF & CONFIG_MODVERSIONS modes
+    autoconf_kv: Dict[str, str] = {}
+    ac_path = os.path.join(objtree, "include/config/auto.conf")
+    if os.path.isfile(ac_path):
+        with open(ac_path, "r", encoding="utf-8", errors="ignore") as f:
+            for ln in f:
+                s = ln.strip()
+                if s and not s.startswith("#") and "=" in s:
+                    k, v = s.split("=", 1)
+                    autoconf_kv[k.strip()] = v.strip().strip('"')
+    has_btf = autoconf_kv.get("CONFIG_DEBUG_INFO_BTF") == "y"
+    has_btf_mods = autoconf_kv.get("CONFIG_DEBUG_INFO_BTF_MODULES") == "y"
+    has_modversions = autoconf_kv.get("CONFIG_MODVERSIONS") == "y"
+    has_gendwarfksyms = autoconf_kv.get("CONFIG_GENDWARFKSYMS") == "y"
+    modversions_mode = "gendwarfksyms" if (has_modversions and has_gendwarfksyms) else ("genksyms" if has_modversions else "")
 
     # Pre-seed kconfig outputs (produced by kernel_kconfig rule, NOT gen_action!)
     kconfig_outputs = {
@@ -519,6 +541,8 @@ def normalize_trace(
             tgt in ("vmlinux", "vmlinux.unstripped", "include/config/kernel.release", "include/generated/compile.h", "include/generated/utsrelease.h", "include/generated/utsversion.h", "init/utsversion-tmp.h")
             or ".sh" in joined_cmds
             or "{{MAKE}}" in joined_cmds
+            or "{{PERL}}" in joined_cmds
+            or "{{PYTHON3}}" in joined_cmds
             or "mkcompile_h" in joined_cmds
             or "setlocalversion" in joined_cmds
             or "$" in joined_cmds
@@ -546,7 +570,13 @@ def normalize_trace(
                 "    d=$(dirname \"$of\"); b=$(basename \"$of\"); "
                 "    [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; "
                 "  done; "
-                "done"
+                "done; "
+                "if [ -f .vmlinux.objs ]; then "
+                "  for of in $(cat .vmlinux.objs); do "
+                "    d=$(dirname \"$of\"); b=$(basename \"$of\"); "
+                "    [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; }; "
+                "  done; "
+                "fi"
             )
             cmds_final = [prep_cmd] + cmds_final
 
@@ -565,7 +595,14 @@ def normalize_trace(
         if cwd_rel != ".":
             cmds_final = [f"(cd {shlex.quote(cwd_rel)} && " + " && ".join(cmds_final) + ")"]
 
-        linux_host = any(tgt.startswith(p) for p in _LINUX_HOST_PREFIXES) or tgt in ("Module.symvers",)
+        if "PAHOLE_FLAGS" in env_out:
+            env_out["PAHOLE_FLAGS"] = re.sub(r'(?:^|\s)-j\d*(?=\s|$)', ' -j1', env_out["PAHOLE_FLAGS"]).strip()
+        linux_host = (
+            any(tgt.startswith(p) for p in _LINUX_HOST_PREFIXES)
+            or tgt in ("Module.symvers",)
+            or (has_btf and tgt in ("vmlinux", "vmlinux.unstripped"))
+            or (has_btf_mods and tgt.endswith(".ko"))
+        )
         link_elf = any(tgt.startswith(p) for p in _ELF_LINK_PREFIXES)
 
         nodes[tgt] = {
@@ -601,6 +638,35 @@ def normalize_trace(
             "target": "tools/objtool/objtool",
             "out_rels": ["tools/objtool/objtool"],
             "cmds": [ot_cmd],
+            "env": {},
+            "raw_deps": [],
+            "linux_host": True,
+            "link_host_elf_libs": True,
+            "order": 0,
+            "cwd_rel": ".",
+        }
+
+    # Emit a clean, self-contained linux_host action for tools/bpf/resolve_btfids/resolve_btfids when BTF is enabled
+    if os.path.exists(os.path.join(objtree, "tools/bpf/resolve_btfids/resolve_btfids")):
+        srcarch = config_meta.get("srcarch", "x86")
+        rb_cmd = (
+            'ABS_OBJ="$PWD"; ABS_SRC="$(cd {{SRCTREE}} && pwd)"; '
+            'mkdir -p "$ABS_OBJ/tools/bpf/resolve_btfids/libbpf"; '
+            'python3 "$ABS_SRC/scripts/bpf_doc.py" --header --file "$ABS_SRC/tools/include/uapi/linux/bpf.h" > "$ABS_OBJ/tools/bpf/resolve_btfids/libbpf/bpf_helper_defs.h"; '
+            '{{MAKE}} -j4 -C "$ABS_SRC/tools/bpf/resolve_btfids" '
+            'OUTPUT="$ABS_OBJ/tools/bpf/resolve_btfids/" '
+            f'srctree="$ABS_SRC" SRCARCH={srcarch} '
+            'SHELL="$RL_SHIM_DIR/bash" CONFIG_SHELL="$RL_SHIM_DIR/bash" '
+            'HOSTCC=kbuild-hostcc HOSTCXX=kbuild-hostcxx HOSTLD=kbuild-hostld HOSTAR=kbuild-hostar '
+            'CC=kbuild-hostcc LD=kbuild-hostld AR=kbuild-hostar '
+            'HOSTPKG_CONFIG=kbuild-pkg-config PKG_CONFIG=kbuild-pkg-config AWK=gawk all'
+        )
+        make_order["tools/bpf/resolve_btfids/resolve_btfids"] = 0
+        nodes["tools/bpf/resolve_btfids/resolve_btfids"] = {
+            "kind": "gen_action",
+            "target": "tools/bpf/resolve_btfids/resolve_btfids",
+            "out_rels": ["tools/bpf/resolve_btfids/resolve_btfids"],
+            "cmds": [rb_cmd],
             "env": {},
             "raw_deps": [],
             "linux_host": True,
@@ -655,6 +721,17 @@ def normalize_trace(
                             if r in all_gen_targets and r != node["src_rel"] and make_order.get(r, 10**9) < node["order"]:
                                 gen_ib.add(r)
 
+            if node.get("symver_raw_cmd") and node["src_rel"].endswith((".S", ".s")):
+                try:
+                    sv_toks = shlex.split(node["symver_raw_cmd"])
+                except ValueError:
+                    sv_toks = node["symver_raw_cmd"].split()
+                for c_hdr in ("include/linux/kernel.h", "include/linux/string.h", f"arch/{config_meta.get('srcarch', 'x86')}/include/asm/asm-prototypes.h", "include/asm-generic/asm-prototypes.h"):
+                    sr_h = scanner._exists_src(c_hdr)
+                    if sr_h:
+                        sh2, gh2, _, _ = scanner.scan_compile_unit("src", sr_h, sv_toks, tgt)
+                        src_hdrs.update(sh2 | {sr_h})
+                        gen_hdrs.update(gh2)
             node["src_hdrs"] = sorted(src_hdrs)
             node["gen_deps"] = sorted(gen_hdrs)
             node["src_incbins"] = sorted(src_ib)
@@ -742,6 +819,7 @@ def normalize_trace(
                     ".vmlinux.export.o",
                     f"arch/{srcarch}/include/generated/uapi/asm/bitsperlong.h",
                     f"arch/{srcarch}/include/generated/asm/bitsperlong.h",
+                    "tools/bpf/resolve_btfids/resolve_btfids",
                 ):
                     if extra_g in all_gen_targets and extra_g not in own_outs and make_order.get(extra_g, 10**9) < node["order"]:
                         gen_deps.add(extra_g)
@@ -785,11 +863,43 @@ def normalize_trace(
                 src_deps.update(sh)
                 gen_deps.update(gh)
 
-            # Special-case scripts/dtc/* hostprog sources
+            # Special-case scripts/dtc/*, scripts/genksyms/*, scripts/gendwarfksyms/*, tools/bpf/resolve_btfids/*, certs/* hostprog sources
             if tgt.startswith("scripts/dtc/"):
                 for sf in scanner.src_files:
                     if sf.startswith("scripts/dtc/") and sf.endswith((".h", ".c", ".l", ".y")):
                         src_deps.add(sf)
+            if tgt.startswith("scripts/genksyms/"):
+                for sf in scanner.src_files:
+                    if sf.startswith("scripts/genksyms/") and sf.endswith((".h", ".c", ".l", ".y")):
+                        src_deps.add(sf)
+            if tgt.startswith("scripts/gendwarfksyms/"):
+                for sf in scanner.src_files:
+                    if sf.startswith(("scripts/gendwarfksyms/", "scripts/include/")):
+                        src_deps.add(sf)
+            if tgt.startswith("tools/bpf/resolve_btfids/"):
+                for sf in scanner.src_files:
+                    if sf.startswith((
+                        "tools/bpf/resolve_btfids/",
+                        "tools/lib/",
+                        "tools/include/",
+                        "tools/scripts/",
+                        "tools/build/",
+                        "tools/arch/",
+                        "scripts/include/",
+                        "scripts/bpf_doc.py",
+                        "include/uapi/linux/bpf",
+                        "include/uapi/linux/btf",
+                        "include/linux/btf",
+                    )):
+                        src_deps.add(sf)
+            if tgt in ("scripts/sign-file", "certs/extract-cert"):
+                for sf in scanner.src_files:
+                    if sf.startswith(("scripts/ssl-common.h", "scripts/sign-file.c", "certs/extract-cert.c")):
+                        src_deps.add(sf)
+            if has_btf_mods and tgt.endswith(".ko"):
+                for extra_g in ("vmlinux", "tools/bpf/resolve_btfids/resolve_btfids"):
+                    if extra_g in all_gen_targets and extra_g not in own_outs and make_order.get(extra_g, 10**9) < node["order"]:
+                        gen_deps.add(extra_g)
 
             # Special-case tools/objtool: needs all files under tools/objtool, tools/lib/subcmd, tools/arch/x86, tools/include
             if tgt.startswith("tools/objtool/"):
@@ -843,7 +953,15 @@ def normalize_trace(
         "scripts/module.lds",
         "scripts/mod/modpost",
     ]
-    for opt in ("tools/objtool/objtool", ".module-common.o", "scripts/module-common.o"):
+    for opt in (
+        "tools/objtool/objtool",
+        "tools/bpf/resolve_btfids/resolve_btfids",
+        "scripts/genksyms/genksyms",
+        "scripts/gendwarfksyms/gendwarfksyms",
+        "scripts/sign-file",
+        ".module-common.o",
+        "scripts/module-common.o",
+    ):
         if opt in all_gen_targets:
             seed_roots.append(opt)
 
@@ -927,6 +1045,56 @@ def normalize_trace(
         if t.startswith(("include/generated/", "include/config/", "arch/")) and t.endswith(".h")
     )
 
+    # Extract exact modpost_flags (-M, -m, -b, -x, etc.) from Module.symvers command line
+    modpost_flags: List[str] = ["-M"]
+    if "Module.symvers" in nodes:
+        for c in nodes["Module.symvers"].get("cmds", []):
+            if "scripts/mod/modpost" in c:
+                try:
+                    mtoks = shlex.split(c)
+                except ValueError:
+                    mtoks = c.split()
+                extracted: List[str] = []
+                skip_n = False
+                for tok in mtoks:
+                    if skip_n:
+                        skip_n = False
+                        continue
+                    if tok in ("-o", "-T", "-i", "-d", "-u"):
+                        skip_n = True
+                        continue
+                    if tok in ("-M", "-m", "-b", "-x", "-a", "-E", "-w", "-N", "-W"):
+                        if tok not in extracted:
+                            extracted.append(tok)
+                if extracted:
+                    modpost_flags = extracted
+                break
+
+    # Extract deterministic external module pahole flags when CONFIG_DEBUG_INFO_BTF_MODULES=y
+    module_btf_flags: List[str] = []
+    if has_btf_mods:
+        pf = ""
+        for vm_t in ("vmlinux.unstripped", "vmlinux"):
+            if vm_t in nodes and "PAHOLE_FLAGS" in nodes[vm_t].get("env", {}):
+                pf = nodes[vm_t]["env"]["PAHOLE_FLAGS"]
+                break
+        if pf:
+            module_btf_flags = shlex.split(pf)
+        else:
+            module_btf_flags = ["-j1", "--btf_features=encode_force,var,float,enum64,decl_tag,type_tag,optimized_func,consistent_func,decl_tag_kfuncs"]
+        if not any("distilled_base" in x for x in module_btf_flags):
+            module_btf_flags.append("--btf_features=distilled_base")
+
+    # Collect reachable cc_object targets that need kernel_symver when CONFIG_MODVERSIONS=y
+    symver_targets: List[str] = []
+    if modversions_mode:
+        mp_order = make_order.get("Module.symvers", 10**9)
+        for t in sorted(reachable):
+            nd = nodes[t]
+            if nd["kind"] == "cc_object" and nd.get("symver_raw_cmd") and make_order.get(t, 10**9) < mp_order:
+                nd["symver_mode"] = modversions_mode
+                symver_targets.append(t)
+
     pruned_nodes = {t: nodes[t] for t in sorted(reachable)}
     pruned_aliases = {k: v for k, v in alias_to_owner.items() if v in pruned_nodes}
 
@@ -936,11 +1104,20 @@ def normalize_trace(
         "aliases": pruned_aliases,
         "in_tree_kos": in_tree_kos,
         "in_tree_dtbs": in_tree_dtbs,
+        "symver_targets": symver_targets,
         "sdk": {
             "module_c_flags": mod_c_flags,
             "module_a_flags": mod_a_flags,
             "module_ld_flags": mod_ld_flags,
             "module_objtool_flags": mod_objtool_flags,
+            "modpost_flags": modpost_flags,
+            "modversions_mode": modversions_mode,
+            "has_genksyms": "scripts/genksyms/genksyms" in pruned_nodes,
+            "has_gendwarfksyms": "scripts/gendwarfksyms/gendwarfksyms" in pruned_nodes,
+            "has_resolve_btfids": "tools/bpf/resolve_btfids/resolve_btfids" in pruned_nodes,
+            "has_sign_file": "scripts/sign-file" in pruned_nodes,
+            "module_btf_enabled": has_btf_mods,
+            "module_btf_flags": module_btf_flags,
             "generated_headers": sdk_gen_headers,
             "has_objtool": "tools/objtool/objtool" in pruned_nodes,
             "module_common_o_rel": ".module-common.o" if ".module-common.o" in pruned_nodes else ("scripts/module-common.o" if "scripts/module-common.o" in pruned_nodes else ""),

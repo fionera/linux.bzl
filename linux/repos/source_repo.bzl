@@ -153,6 +153,22 @@ cc_binary(
     ],
 )
 
+
+cc_binary(
+    name = "sign_file",
+    srcs = [
+        "scripts/sign-file.c",
+        "scripts/ssl-common.h",
+    ],
+    copts = [
+        "-O2",
+        "-Wno-unused-function",
+        "-Wno-unused-parameter",
+        "-Wno-deprecated-declarations",
+    ],
+    deps = ["@openssl//:crypto"],
+)
+
 cc_binary(
     name = "kconfig_conf",
     srcs = [

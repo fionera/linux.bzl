@@ -55,8 +55,18 @@ def _kernel_sdk_impl(ctx):
         objtool = ctx.file.objtool,
         resolve_btfids = ctx.file.resolve_btfids,
         sign_file = ctx.file.sign_file,
+        genksyms = ctx.file.genksyms,
+        gendwarfksyms = ctx.file.gendwarfksyms,
+        modversions_mode = ctx.attr.modversions_mode,
+        modpost_flags = list(ctx.attr.modpost_flags) if ctx.attr.modpost_flags else ["-M"],
+        module_btf_enabled = ctx.attr.module_btf_enabled,
+        module_btf_flags = list(ctx.attr.module_btf_flags),
+        source_files = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.source_files]),
         rust_sdk = None,
-        kdir_files = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.generated_headers]),
+        kdir_files = depset(
+            direct = [cfg.config, cfg.auto_conf, cfg.autoconf_h, ctx.file.kernel_release, ctx.file.module_symvers, ctx.file.module_lds, ctx.file.modpost],
+            transitive = [t[DefaultInfo].files for t in ctx.attr.generated_headers],
+        ),
     )
 
     return [
@@ -96,5 +106,12 @@ kernel_sdk = rule(
         "objtool": attr.label(allow_single_file = True),
         "resolve_btfids": attr.label(allow_single_file = True),
         "sign_file": attr.label(allow_single_file = True),
+        "genksyms": attr.label(allow_single_file = True),
+        "gendwarfksyms": attr.label(allow_single_file = True),
+        "modversions_mode": attr.string(default = ""),
+        "modpost_flags": attr.string_list(default = ["-M"]),
+        "module_btf_enabled": attr.bool(default = False),
+        "module_btf_flags": attr.string_list(default = []),
+        "source_files": attr.label_list(allow_files = True, default = []),
     },
 )

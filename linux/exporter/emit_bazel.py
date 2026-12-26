@@ -248,6 +248,7 @@ def emit_unified_package(
         'load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")',
         'load("@rules_linux//linux/private:packaging.bzl", "linux_uapi_headers")',
         'load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")',
+        'load("@rules_linux//linux/private:symver.bzl", "kernel_symver")',
         'load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")',
         "",
         'package(default_visibility = ["//visibility:public"])',
@@ -366,6 +367,34 @@ def emit_unified_package(
                 b_lines.append(f'    out_rel = "{tgt}",')
                 b_lines.append(f'    raw_obj = ":{cc_tname}",')
                 b_lines.append(")")
+            has_symver_any = any(irs[c]["nodes"].get(tgt, {}).get("symver_mode") for c in present_cfgs)
+            if has_symver_any:
+                sv_mode = next(irs[c]["nodes"][tgt]["symver_mode"] for c in present_cfgs if irs[c]["nodes"][tgt].get("symver_mode"))
+                sv_tool = "scripts/gendwarfksyms/gendwarfksyms" if sv_mode == "gendwarfksyms" else "scripts/genksyms/genksyms"
+                b_lines.append("kernel_symver(")
+                b_lines.append(f'    name = "{tname}__symver",')
+                b_lines.append(f'    mode = "{sv_mode}",')
+                b_lines.append(f'    obj = ":{tname}",')
+                b_lines.append(f'    obj_rel = "{tgt}",')
+                b_lines.append(f'    symver_tool = ":{sanitize_target_name(sv_tool)}",')
+                is_asm_sv = sample["src_rel"].endswith((".S", ".s"))
+                if is_asm_sv and sample.get("symver_raw_cmd"):
+                    esc_cc = sample["symver_raw_cmd"].replace("\\", "\\\\").replace('"', '\\"')
+                    b_lines.append(f'    custom_cmd = "{esc_cc}",')
+                    if gen_s != "[]":
+                        b_lines.append(f'    gen_deps = {gen_s},')
+                    if hdr_s != "[]":
+                        b_lines.append(f'    hdrs = {hdr_s},')
+                    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+                elif sv_mode == "genksyms":
+                    b_lines.append(f'    copts = {_emit_select_expr(copts_exprs, cfg_metas, single_cfg)},')
+                    if gen_s != "[]":
+                        b_lines.append(f'    gen_deps = {gen_s},')
+                    if hdr_s != "[]":
+                        b_lines.append(f'    hdrs = {hdr_s},')
+                    b_lines.append(f'    src = {_emit_select_expr(src_exprs, cfg_metas, single_cfg)},')
+                    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+                b_lines.append(")")
             b_lines.append("")
 
         elif kind == "archive":
@@ -397,6 +426,9 @@ def emit_unified_package(
                 cmds_exprs[c] = _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in nd["cmds"]], "    ")
                 env_exprs[c] = _format_dict(nd["env"], "    ")
                 d_lbls = [src_label(x) for x in nd["src_deps"]] + [obj_dep_label(x) for x in nd["gen_deps"]]
+                if tgt == "Module.symvers":
+                    for sv_t in irs[c].get("symver_targets", []):
+                        d_lbls.append(f":{sanitize_target_name(sv_t)}__symver")
                 deps_exprs[c] = _format_list(d_lbls, "    ")
 
             b_lines.append("kernel_gen_action(")
@@ -463,6 +495,25 @@ def emit_unified_package(
         b_lines.append(f'    modules_order = "{obj_dep_label("modules.order")}",')
     if first_ir["sdk"].get("has_objtool"):
         b_lines.append(f'    objtool = "{obj_dep_label("tools/objtool/objtool")}",')
+    if first_ir["sdk"].get("has_resolve_btfids"):
+        b_lines.append(f'    resolve_btfids = "{obj_dep_label("tools/bpf/resolve_btfids/resolve_btfids")}",')
+    if first_ir["sdk"].get("has_genksyms"):
+        b_lines.append(f'    genksyms = "{obj_dep_label("scripts/genksyms/genksyms")}",')
+    if first_ir["sdk"].get("has_gendwarfksyms"):
+        b_lines.append(f'    gendwarfksyms = "{obj_dep_label("scripts/gendwarfksyms/gendwarfksyms")}",')
+    mv_mode = first_ir["sdk"].get("modversions_mode", "")
+    if mv_mode:
+        b_lines.append(f'    modversions_mode = "{mv_mode}",')
+    mp_flags = first_ir["sdk"].get("modpost_flags", ["-M"])
+    b_lines.append(f'    modpost_flags = {_format_list(mp_flags, "    ")},')
+    if first_ir["sdk"].get("module_btf_enabled"):
+        b_lines.append("    module_btf_enabled = True,")
+        b_lines.append(f'    module_btf_flags = {_format_list(first_ir["sdk"].get("module_btf_flags", []), "    ")},')
+    if first_ir["sdk"].get("has_sign_file"):
+        b_lines.append(f'    sign_file = "{obj_dep_label("scripts/sign-file")}",')
+    else:
+        b_lines.append(f'    sign_file = "@{source_repo}//:sign_file",')
+    b_lines.append(f'    source_files = ["@{source_repo}//:source"],')
     b_lines.append(f'    source_headers = ["@{source_repo}//:headers"],')
     b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')
     b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')

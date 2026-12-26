@@ -53,6 +53,7 @@ use_repo(
     "rules_linux_bash",
     "rules_linux_bc",
     "rules_linux_gnu_make",
+    "rules_linux_perl",
     "rules_linux_toybox",
 )
 
