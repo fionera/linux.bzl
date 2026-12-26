@@ -14,6 +14,7 @@ toolchain_type(name = "make_toolchain_type")
 toolchain_type(name = "host_tools_toolchain_type")
 toolchain_type(name = "elf_btf_toolchain_type")
 toolchain_type(name = "binutils_toolchain_type")
+toolchain_type(name = "rust_toolchain_type")
 
 linux_make_toolchain(
     name = "default_make_impl",

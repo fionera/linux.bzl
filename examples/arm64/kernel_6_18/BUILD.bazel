@@ -5,7 +5,9 @@ load("@rules_linux//linux/private:gen_action.bzl", "kernel_gen_action")
 load("@rules_linux//linux/private:kconfig.bzl", "kernel_kconfig")
 load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")
 load("@rules_linux//linux/private:packaging.bzl", "linux_uapi_headers")
+load("@rules_linux//linux/private:rust_crate.bzl", "kernel_rust_crate")
 load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")
+load("@rules_linux//linux/private:symver.bzl", "kernel_symver")
 load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")
 
 package(default_visibility = ["//visibility:public"])
@@ -16,7 +18,7 @@ kernel_kconfig(
     name = "_kconfig",
     arch = "arm64",
     base_config = "allnoconfig",
-    expected_config_sha256 = "326af91b5d7a91bf145077bbbc86796996c753818c7b6f27d6a489e619e174d1",
+    expected_config_sha256 = "4ff0e1a76c6733767bd2560f69000864469596e54572e9e6c68033bd58256959",
     fragments = [
         "@@//examples/arm64:base.fragment",
     ],
@@ -240,7 +242,7 @@ kernel_cc_object(
 kernel_gen_action(
     name = "t__Module.symvers",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "./scripts/mod/modpost -M     -E     -o Module.symvers -n -T modules.order vmlinux.o",
     ],
     deps = [
@@ -5379,6 +5381,7 @@ kernel_gen_action(
         ":t__arch__arm64__kernel__pi__idreg-override.o",
         ":t__arch__arm64__kernel__pi__relacheck",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kernel/pi/idreg-override.pi.o",
     ],
@@ -5423,6 +5426,7 @@ kernel_gen_action(
         ":t__arch__arm64__kernel__pi__lib-fdt.o",
         ":t__arch__arm64__kernel__pi__relacheck",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kernel/pi/lib-fdt.pi.o",
     ],
@@ -5467,6 +5471,7 @@ kernel_gen_action(
         ":t__arch__arm64__kernel__pi__lib-fdt_ro.o",
         ":t__arch__arm64__kernel__pi__relacheck",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kernel/pi/lib-fdt_ro.pi.o",
     ],
@@ -5620,6 +5625,7 @@ kernel_gen_action(
         ":t__arch__arm64__kernel__pi__map_kernel.o",
         ":t__arch__arm64__kernel__pi__relacheck",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kernel/pi/map_kernel.pi.o",
     ],
@@ -5771,6 +5777,7 @@ kernel_gen_action(
         ":t__arch__arm64__kernel__pi__map_range.o",
         ":t__arch__arm64__kernel__pi__relacheck",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kernel/pi/map_range.pi.o",
     ],
@@ -5782,6 +5789,7 @@ kernel_gen_action(
     cmds = [
         "{  :; } > arch/arm64/kernel/pi/modules.order",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kernel/pi/modules.order",
     ],
@@ -5910,6 +5918,7 @@ kernel_gen_action(
         ":t__arch__arm64__kernel__pi__relacheck",
         ":t__arch__arm64__kernel__pi__relocate.o",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kernel/pi/relocate.pi.o",
     ],
@@ -17384,6 +17393,7 @@ kernel_gen_action(
         ":t__arch__arm64__kvm__hyp__nvhe__gen-hyprel",
         ":t__arch__arm64__kvm__hyp__nvhe__kvm_nvhe.tmp.o",
     ],
+    linux_host = True,
     out_rels = [
         "arch/arm64/kvm/hyp/nvhe/hyp-reloc.S",
     ],
@@ -63806,6 +63816,7 @@ kernel_gen_action(
         "@linux_6_18//:include/linux/compiler-version.h",
         "@linux_6_18//:include/linux/kconfig.h",
         "@linux_6_18//:scripts/kernel-doc.py",
+        ":t__arch__arm64__kernel__vmlinux.lds",
         ":_kconfig_auto_conf",
         ":_kconfig_autoconf_h",
     ],
@@ -81321,7 +81332,7 @@ kernel_gen_action(
         "KBUILD_VMLINUX_LIBS": "",
         "KBZIP2": "bzip2",
         "KERNELDOC": "{{SRCTREE}}/scripts/kernel-doc.py",
-        "KERNELRELEASE": "6.18.69",
+        "KERNELRELEASE": "",
         "KERNELVERSION": "6.18.69",
         "KGZIP": "gzip",
         "LD": "{{LD}}",
@@ -81330,7 +81341,7 @@ kernel_gen_action(
         "LINUXINCLUDE": "-I{{SRCTREE}}/arch/arm64/include -I./arch/arm64/include/generated -I{{SRCTREE}}/include -I./include -I{{SRCTREE}}/arch/arm64/include/uapi -I./arch/arm64/include/generated/uapi -I{{SRCTREE}}/include/uapi -I./include/generated/uapi -include {{SRCTREE}}/include/linux/compiler-version.h -include {{SRCTREE}}/include/linux/kconfig.h",
         "LLVM": "1",
         "LZ4": "lz4",
-        "MODLIB": "/lib/modules/6.18.69",
+        "MODLIB": "/lib/modules/",
         "NM": "{{NM}}",
         "NOSTDINC_FLAGS": "-nostdinc",
         "OBJCOPY": "{{OBJCOPY}}",
@@ -130740,7 +130751,7 @@ kernel_gen_action(
 kernel_gen_action(
     name = "t__scripts__mod__modpost",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "{{HOSTCC}}   -o scripts/mod/modpost scripts/mod/modpost.o scripts/mod/file2alias.o scripts/mod/sumversion.o scripts/mod/symsearch.o",
     ],
     deps = [
@@ -130779,7 +130790,7 @@ kernel_gen_action(
 kernel_gen_action(
     name = "t__scripts__mod__modpost.o",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "{{HOSTCC}} -Wp,-MMD,scripts/mod/.modpost.o.d -Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu11   -I {{SRCTREE}}/scripts/include   -I scripts/mod -c -o scripts/mod/modpost.o {{SRCTREE}}/scripts/mod/modpost.c",
     ],
     deps = [
@@ -133914,6 +133925,12 @@ kernel_sdk(
     modules_builtin = ":t__modules.builtin",
     modules_builtin_modinfo = ":t__modules.builtin.modinfo",
     modules_order = ":t__modules.order",
+    modpost_flags = [
+        "-M",
+        "-E",
+    ],
+    sign_file = "@linux_6_18//:sign_file",
+    source_files = ["@linux_6_18//:source"],
     source_headers = ["@linux_6_18//:headers"],
     srcarch = "arm64",
     srctree_anchor = "@linux_6_18//:Makefile",

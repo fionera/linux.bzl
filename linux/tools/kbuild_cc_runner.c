@@ -164,62 +164,73 @@ static void parse_depfile(const char *path, const char *cwd, const char *chdir_r
 
     size_t cwd_len = strlen(cwd);
     char *p = buf;
-    /* Skip target name up to first unescaped ':' followed by whitespace or EOL */
-    while (*p) {
-        if (*p == '\\' && p[1]) {
-            p += 2;
-            continue;
-        }
-        if (*p == ':' && (p[1] == '\0' || isspace((unsigned char)p[1]))) {
-            p++;
-            break;
-        }
-        p++;
-    }
-
     char tok[PATH_MAX];
     char joined[PATH_MAX];
     char norm[PATH_MAX];
+
+    /* Handle both single-rule GCC/Clang -MMD files AND multi-rule rustc --emit=dep-info files */
     while (*p) {
-        /* Skip whitespace and line continuations */
-        while (*p) {
-            if (*p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n'))) {
-                p += (p[1] == '\r') ? 3 : 2;
-            } else if (isspace((unsigned char)*p)) {
-                p++;
-            } else {
-                break;
-            }
-        }
+        /* Skip leading blank lines */
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
         if (!*p) break;
-        size_t tlen = 0;
-        while (*p) {
-            if (*p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n'))) {
-                break;
-            }
-            if (*p == '\\' && (p[1] == ' ' || p[1] == '\\' || p[1] == '#' || p[1] == '$')) {
-                if (tlen + 1 < sizeof(tok)) tok[tlen++] = p[1];
+
+        /* Skip target(s) up to unescaped ':' followed by whitespace or EOL */
+        while (*p && *p != '\n') {
+            if (*p == '\\' && p[1]) {
                 p += 2;
                 continue;
             }
-            if (isspace((unsigned char)*p)) break;
-            if (tlen + 1 < sizeof(tok)) tok[tlen++] = *p;
+            if (*p == ':' && (p[1] == '\0' || isspace((unsigned char)p[1]))) {
+                p++;
+                break;
+            }
             p++;
         }
-        tok[tlen] = '\0';
-        if (tlen == 0) continue;
 
-        const char *rel = tok;
-        if (tok[0] == '/') {
-            if (strncmp(tok, cwd, cwd_len) == 0 && tok[cwd_len] == '/') {
-                rel = tok + cwd_len + 1;
+        /* Read prerequisite tokens on this rule (crossing backslash-newline continuations) */
+        while (*p) {
+            while (*p) {
+                if (*p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n'))) {
+                    p += (p[1] == '\r') ? 3 : 2;
+                } else if (*p == ' ' || *p == '\t' || *p == '\r') {
+                    p++;
+                } else {
+                    break;
+                }
             }
-        } else if (chdir_rel && *chdir_rel && strcmp(chdir_rel, ".") != 0) {
-            snprintf(joined, sizeof(joined), "%s/%s", chdir_rel, tok);
-            rel = joined;
+            if (!*p || *p == '\n') {
+                if (*p == '\n') p++;
+                break;
+            }
+            size_t tlen = 0;
+            while (*p && *p != '\n') {
+                if (*p == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n'))) {
+                    break;
+                }
+                if (*p == '\\' && (p[1] == ' ' || p[1] == '\\' || p[1] == '#' || p[1] == '$')) {
+                    if (tlen + 1 < sizeof(tok)) tok[tlen++] = p[1];
+                    p += 2;
+                    continue;
+                }
+                if (isspace((unsigned char)*p)) break;
+                if (tlen + 1 < sizeof(tok)) tok[tlen++] = *p;
+                p++;
+            }
+            tok[tlen] = '\0';
+            if (tlen == 0) continue;
+
+            const char *rel = tok;
+            if (tok[0] == '/') {
+                if (strncmp(tok, cwd, cwd_len) == 0 && tok[cwd_len] == '/') {
+                    rel = tok + cwd_len + 1;
+                }
+            } else if (chdir_rel && *chdir_rel && strcmp(chdir_rel, ".") != 0) {
+                snprintf(joined, sizeof(joined), "%s/%s", chdir_rel, tok);
+                rel = joined;
+            }
+            lexical_normpath(rel, norm, sizeof(norm));
+            strset_add(used, norm);
         }
-        lexical_normpath(rel, norm, sizeof(norm));
-        strset_add(used, norm);
     }
     free(buf);
 }
@@ -254,6 +265,8 @@ int main(int argc, char **argv) {
     const char *unused_out = NULL;
     const char *candidates_file = NULL;
     const char *chdir_rel = NULL;
+    bool no_mkdir_i = false;
+    bool set_objtree_env = false;
 
     const char *mkdirs[256];
     int n_mkdirs = 0;
@@ -281,6 +294,10 @@ int main(int argc, char **argv) {
             candidates_file = argv[i] + 18;
         } else if (strcmp(argv[i], "--chdir") == 0 && i + 1 < argc) {
             chdir_rel = argv[++i];
+        } else if (strcmp(argv[i], "--no-mkdir-i") == 0) {
+            no_mkdir_i = true;
+        } else if (strcmp(argv[i], "--set-objtree-env") == 0) {
+            set_objtree_env = true;
         } else if (strcmp(argv[i], "--mkdir") == 0 && i + 1 < argc && n_mkdirs < 256) {
             mkdirs[n_mkdirs++] = argv[++i];
         } else if (strcmp(argv[i], "--apfs-restore") == 0 && i + 1 < argc && n_apfs < 64) {
@@ -331,7 +348,14 @@ int main(int argc, char **argv) {
 
     int cc_argc = argc - (sep + 1);
     char **cc_args = argv + sep + 1;
-    create_include_dirs_from_args(cc_argc, cc_args, chdir_rel);
+    if (!no_mkdir_i) {
+        create_include_dirs_from_args(cc_argc, cc_args, chdir_rel);
+    }
+    if (set_objtree_env) {
+        char *abs_obj = (chdir_rel && *chdir_rel && strcmp(chdir_rel, ".") != 0) ? make_abs(cwd, chdir_rel) : strdup(cwd);
+        setenv("OBJTREE", abs_obj, 1);
+        free(abs_obj);
+    }
 
     for (int i = 0; i < n_envs; i++) {
         char *dup = strdup(envs[i]);

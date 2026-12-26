@@ -276,3 +276,57 @@ linux_exec_cc = rule(
     toolchains = ["@rules_cc//cc:toolchain_type"],
     fragments = ["cpp"],
 )
+
+LinuxRustToolchainInfo = provider(
+    doc = "Optional Rust-for-Linux toolchain (rustc, rust-src library, bindgen, libclang, proc_macro_ext).",
+    fields = {
+        "rustc": "File: rustc executable.",
+        "bindgen": "File: bindgen CLI executable.",
+        "libclang": "File or None: libclang shared library (.so/.dylib) for LIBCLANG_PATH.",
+        "rust_lib_src": "str: execroot-relative path to rust-src library/ directory.",
+        "rust_lib_src_rf": "str: runfiles-relative path to rust-src library/ directory.",
+        "proc_macro_ext": "str: host proc-macro extension ('so' on Linux, 'dylib' on macOS).",
+        "all_files": "depset[File]: all rustc, sysroot, rust-src, bindgen, and libclang files.",
+    },
+)
+
+def _linux_rust_toolchain_impl(ctx):
+    anchor = ctx.file.rust_lib_src_anchor
+    # anchor is <rust_src_repo>/core/src/lib.rs -> strip /core/src/lib.rs for library root!
+    suf = "/core/src/lib.rs"
+    lib_src = anchor.path[:-len(suf)] if anchor.path.endswith(suf) else anchor.dirname
+    lib_src_rf = anchor.short_path[:-len(suf)] if anchor.short_path.endswith(suf) else anchor.short_path
+    direct = [ctx.executable.rustc, ctx.executable.bindgen, anchor]
+    if ctx.file.libclang != None:
+        direct.append(ctx.file.libclang)
+    all_files = depset(
+        direct = direct,
+        transitive = [
+            ctx.attr.rustc[DefaultInfo].default_runfiles.files,
+            ctx.attr.bindgen[DefaultInfo].default_runfiles.files,
+        ] + [t[DefaultInfo].files for t in ctx.attr.rust_lib_src_files] + [t[DefaultInfo].files for t in ctx.attr.extra_files],
+    )
+    info = LinuxRustToolchainInfo(
+        rustc = ctx.executable.rustc,
+        bindgen = ctx.executable.bindgen,
+        libclang = ctx.file.libclang,
+        rust_lib_src = lib_src,
+        rust_lib_src_rf = lib_src_rf,
+        proc_macro_ext = ctx.attr.proc_macro_ext,
+        all_files = all_files,
+    )
+    return [platform_common.ToolchainInfo(rust_info = info)]
+
+linux_rust_toolchain = rule(
+    implementation = _linux_rust_toolchain_impl,
+    attrs = {
+        "rustc": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "bindgen": attr.label(executable = True, cfg = "exec", mandatory = True),
+        "libclang": attr.label(allow_single_file = True, cfg = "exec"),
+        "rust_lib_src_anchor": attr.label(allow_single_file = True, cfg = "exec", mandatory = True),
+        "rust_lib_src_files": attr.label_list(allow_files = True, cfg = "exec", mandatory = True),
+        "extra_files": attr.label_list(allow_files = True, cfg = "exec", default = []),
+        "proc_macro_ext": attr.string(default = "so", values = ["so", "dylib"]),
+    },
+    doc = "Registers a Rust-for-Linux toolchain (rustc + rust-src + bindgen + libclang).",
+)

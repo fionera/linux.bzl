@@ -7,6 +7,7 @@ load(
     _kernel_gen_action = "kernel_gen_action",
     _kernel_kconfig = "kernel_kconfig",
     _kernel_objtool = "kernel_objtool",
+    _kernel_rust_crate = "kernel_rust_crate",
     _kernel_sdk = "kernel_sdk",
     _kernel_symver = "kernel_symver",
     _linux_cc_module = "linux_cc_module",
@@ -14,6 +15,11 @@ load(
     _linux_kbuild_module = "linux_kbuild_module",
     _linux_kernel_sync = "linux_kernel_sync",
     _linux_modules_install = "linux_modules_install",
+    _linux_rust_module = "linux_rust_module",
+    _linux_rust_project = "linux_rust_project",
+    _linux_rust_src_repository = "linux_rust_src_repository",
+    _linux_rust_toolchain = "linux_rust_toolchain",
+    _linux_savedefconfig = "linux_savedefconfig",
     _linux_sign_module = "linux_sign_module",
     _linux_source_repository = "linux_source_repository",
     _linux_uapi_headers = "linux_uapi_headers",
@@ -28,17 +34,24 @@ load(
     _LinuxModulesTreeInfo = "LinuxModulesTreeInfo",
     _LinuxUapiHeadersInfo = "LinuxUapiHeadersInfo",
 )
+load("//linux/private:ext_rust_module.bzl", _KernelRustModuleInfo = "KernelRustModuleInfo")
 
 linux_source_repository = _linux_source_repository
+linux_rust_src_repository = _linux_rust_src_repository
+linux_rust_toolchain = _linux_rust_toolchain
 linux_kernel_sync = _linux_kernel_sync
 linux_cc_module = _linux_cc_module
+linux_rust_module = _linux_rust_module
 linux_kbuild_module = _linux_kbuild_module
 linux_uapi_headers = _linux_uapi_headers
 linux_modules_install = _linux_modules_install
 linux_initramfs = _linux_initramfs
 linux_sign_module = _linux_sign_module
+linux_rust_project = _linux_rust_project
+linux_savedefconfig = _linux_savedefconfig
 kernel_kconfig = _kernel_kconfig
 kernel_cc_object = _kernel_cc_object
+kernel_rust_crate = _kernel_rust_crate
 kernel_objtool = _kernel_objtool
 kernel_symver = _kernel_symver
 kernel_archive = _kernel_archive
@@ -48,6 +61,7 @@ kernel_sdk = _kernel_sdk
 LinuxKernelInfo = _LinuxKernelInfo
 KernelSdkInfo = _KernelSdkInfo
 KernelModuleInfo = _KernelModuleInfo
+KernelRustModuleInfo = _KernelRustModuleInfo
 KernelConfigInfo = _KernelConfigInfo
 KernelArchiveInfo = _KernelArchiveInfo
 LinuxModulesTreeInfo = _LinuxModulesTreeInfo

@@ -6,7 +6,7 @@ import re
 import shlex
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from scan_includes import IncludeScanner
+from scan_includes import IncludeScanner, scan_rust_crate_files
 
 _RE_FIXDEP_TAIL = re.compile(r';\s*(?:\./)?scripts/basic/fixdep\b.*$', re.DOTALL)
 _RE_SAVEDCMD = re.compile(r";\s*printf\s+'%s\\n'\s+'savedcmd_.*$", re.DOTALL)
@@ -266,6 +266,115 @@ def _try_parse_cc_compile(
     }
 
 
+
+_RE_PROC_MACRO_NAME = re.compile(r'\b(lib(?:macros|pin_init_internal))\.(?:so|dylib)\b')
+
+
+def _tokenize_proc_macro_ext(s: str) -> str:
+    """Rewrites OS-specific Rust proc-macro extensions (.so / .dylib) to {{PROC_MACRO_EXT}}."""
+    return _RE_PROC_MACRO_NAME.sub(r'\1.{{PROC_MACRO_EXT}}', s)
+
+
+def _try_parse_rust_crate(
+    target: str,
+    cleaned_lines: List[str],
+    srctree: str,
+) -> Optional[Dict[str, Any]]:
+    """Classifies pure single-{{RUSTC}} .rs -> .o (+ optional .rmeta + optional split objtool) builds."""
+    if not target.endswith(".o") or target.startswith(("tools/", "scripts/")):
+        return None
+    symver_raw_cmd: Optional[str] = None
+    if len(cleaned_lines) == 2 and ("gendwarfksyms" in cleaned_lines[1] or " __export_symbol_" in cleaned_lines[1]) and ".cmd" in cleaned_lines[1]:
+        symver_raw_cmd = re.sub(r"-Wp,-MMD,\S+\s*", "", cleaned_lines[1])
+    elif len(cleaned_lines) != 1:
+        return None
+
+    line = cleaned_lines[0]
+    if "{{RUSTC}}" not in line:
+        return None
+    # Skip complex objcopy redirect-intrinsics rules (e.g. rust/core.o); keep those as gen_action!
+    if "{{OBJCOPY}}" in line:
+        return None
+
+    objtool_args: Optional[List[str]] = None
+    rc_part = line
+    ot_m = re.search(r';\s*(?:\./)?tools/objtool/objtool\s+(.+)$', line)
+    if ot_m:
+        rc_part = line[:ot_m.start()].strip()
+        ot_raw = ot_m.group(1).strip()
+        if any(ch in ot_raw for ch in ("|", "&&", "||", "`", "$(")):
+            return None
+        try:
+            ot_toks = shlex.split(ot_raw)
+        except ValueError:
+            return None
+        if ot_toks and _norm(ot_toks[-1]) == _norm(target):
+            ot_toks = ot_toks[:-1]
+        objtool_args = ot_toks
+
+    if any(ch in rc_part for ch in (";", "|", "&&", "||", ">", "<", "`", "$(")):
+        return None
+    try:
+        toks = shlex.split(rc_part)
+    except ValueError:
+        return None
+
+    # Strip leading env assignments like OBJTREE=...
+    idx = 0
+    while idx < len(toks) and "=" in toks[idx] and not toks[idx].startswith("-"):
+        idx += 1
+    if idx >= len(toks) or toks[idx] != "{{RUSTC}}":
+        return None
+
+    src_tok: Optional[str] = None
+    rmeta_rel: str = ""
+    rflags: List[str] = []
+    i = idx + 1
+    while i < len(toks):
+        t = toks[i]
+        if t.startswith("--emit=dep-info=") or t.startswith("--emit=obj="):
+            i += 1
+            continue
+        if t.startswith("--emit=metadata="):
+            rmeta_rel = _norm(t[len("--emit=metadata="):])
+            i += 1
+            continue
+        if not t.startswith("-") and not t.startswith("@") and t.endswith(".rs") and src_tok is None:
+            src_tok = t
+            i += 1
+            continue
+        rflags.append(t)
+        i += 1
+
+    if not src_tok:
+        return None
+    if src_tok.startswith("{{SRCTREE}}/"):
+        src_tree = "src"
+        src_rel = _norm(src_tok[len("{{SRCTREE}}/"):])
+    elif src_tok.startswith("{{RUST_LIB_SRC}}/"):
+        return None  # core.o uses RUST_LIB_SRC + objcopy; handled as gen_action
+    elif src_tok.startswith("{{OBJTREE}}/"):
+        src_tree = "obj"
+        src_rel = _norm(src_tok[len("{{OBJTREE}}/"):])
+    elif not src_tok.startswith("/"):
+        cand = _norm(src_tok)
+        src_tree = "src" if os.path.isfile(os.path.join(srctree, cand)) else "obj"
+        src_rel = cand
+    else:
+        return None
+
+    return {
+        "kind": "rust_crate",
+        "target": _norm(target),
+        "src_tree": src_tree,
+        "src_rel": src_rel,
+        "rmeta_rel": rmeta_rel,
+        "rustc_flags": rflags,
+        "objtool_args": objtool_args,
+        "symver_raw_cmd": symver_raw_cmd,
+    }
+
+
 def _try_parse_archive(target: str, cleaned_lines: List[str]) -> Optional[Dict[str, Any]]:
     """Classifies standard Kbuild thin archive rules (`rm -f <out>; ar cDPrST <out> ...`)."""
     if not target.endswith(".a") or target.startswith(("tools/", "scripts/")):
@@ -354,6 +463,8 @@ def normalize_trace(
         "pahole": "{{PAHOLE}}",
         "depmod": "{{DEPMOD}}",
         "openssl": "{{OPENSSL}}",
+        "kbuild-rustc": "{{RUSTC}}",
+        "kbuild-bindgen": "{{BINDGEN}}",
     }
     for sname, tok in shim_map.items():
         repls.append((f"{shim_dir}/{sname}", tok))
@@ -375,6 +486,7 @@ def normalize_trace(
     def tok_full(s: str) -> str:
         t = _tokenize_str(s, repls)
         t = bare_shim_re.sub(lambda m: shim_map[m.group(1)], t)
+        t = _tokenize_proc_macro_ext(t)
         return t
 
     raw_records: List[Dict[str, Any]] = []
@@ -438,6 +550,7 @@ def normalize_trace(
             else:
                 tgt = _norm(raw_tgt)
 
+        tgt = _tokenize_proc_macro_ext(tgt)
         if tgt in kconfig_outputs or tgt.startswith(".tmp_") or tgt.endswith(".cmd"):
             continue
 
@@ -495,6 +608,16 @@ def normalize_trace(
             nodes[tgt] = cc_node
             continue
 
+        rc_node = _try_parse_rust_crate(tgt, cleaned_lines, srctree) if cwd_rel == "." else None
+        if rc_node is not None:
+            rc_node["raw_deps"] = raw_deps
+            rc_node["order"] = order_idx
+            nodes[tgt] = rc_node
+            if rc_node.get("rmeta_rel"):
+                alias_to_owner[rc_node["rmeta_rel"]] = tgt
+                make_order[rc_node["rmeta_rel"]] = order_idx
+            continue
+
         ar_node = _try_parse_archive(tgt, cleaned_lines) if cwd_rel == "." else None
         if ar_node is not None:
             ar_node["raw_deps"] = raw_deps
@@ -515,6 +638,10 @@ def normalize_trace(
                 out_rels.append("System.map")
             if os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")) and "arch/x86/boot/compressed/vmlinux.relocs" not in out_rels:
                 out_rels.append("arch/x86/boot/compressed/vmlinux.relocs")
+        if tgt.startswith("rust/") and tgt.endswith(".o"):
+            rmeta_cand = "rust/lib" + os.path.basename(tgt)[:-2] + ".rmeta"
+            if os.path.exists(os.path.join(objtree, rmeta_cand)) and rmeta_cand not in out_rels:
+                out_rels.append(rmeta_cand)
         if tgt.endswith(".tab.c"):
             tab_h = tgt[:-2] + ".h"
             if os.path.exists(os.path.join(objtree, tab_h)) and tab_h not in out_rels:
@@ -742,6 +869,36 @@ def normalize_trace(
                     apfs_r[cand] = apfs_renamed_to_canon[cand]
             node["apfs_restores"] = apfs_r
 
+        elif kind == "rust_crate":
+            rs_src, rs_gen = scan_rust_crate_files(scanner, node["src_tree"], node["src_rel"], tgt)
+            crate_deps: Set[str] = set()
+            for rd in node["raw_deps"]:
+                if rd.startswith("obj:"):
+                    r = _tokenize_proc_macro_ext(rd[4:])
+                    if r != node["src_rel"] and r in all_gen_targets and make_order.get(r, 10**9) < node["order"]:
+                        if r.endswith((".rmeta", ".so", ".dylib", ".{{PROC_MACRO_EXT}}", ".json", "rustc_cfg")):
+                            crate_deps.add(r)
+                        else:
+                            rs_gen.add(r)
+                elif rd.startswith("src:"):
+                    r = rd[4:]
+                    if r != node["src_rel"]:
+                        sr = scanner._exists_src(r)
+                        if sr:
+                            rs_src.add(sr)
+            # Ensure include/generated/rustc_cfg & rust/target.json & rust/*.rmeta referenced via -L / --extern are deps
+            fblob = " ".join(node["rustc_flags"])
+            if "rustc_cfg" in fblob:
+                crate_deps.add("include/generated/rustc_cfg")
+            if "rust/target.json" in fblob and "rust/target.json" in all_gen_targets:
+                crate_deps.add("rust/target.json")
+            for g in all_gen_targets:
+                if g.startswith("rust/") and (g.endswith(".rmeta") or g.endswith(".{{PROC_MACRO_EXT}}")) and make_order.get(g, 10**9) < node["order"]:
+                    crate_deps.add(g)
+            node["src_deps"] = sorted(rs_src)
+            node["gen_deps"] = sorted(rs_gen - crate_deps)
+            node["crate_deps"] = sorted(crate_deps)
+
         elif kind == "archive":
             # Keep only members that exist as generated targets
             node["members"] = [m for m in node["members"] if m in all_gen_targets]
@@ -781,13 +938,19 @@ def normalize_trace(
 
             # If recipe compiles a C/S file (e.g., hostprogs, bounds.s, asm-offsets.s, vmlinux.lds, vdso, realmode), scan its includes!
             for c in node["cmds"]:
-                if "{{CC}}" in c or "{{HOSTCC}}" in c or "scripts/dtc/dtc" in c:
+                if "{{CC}}" in c or "{{HOSTCC}}" in c or "{{RUSTC}}" in c or "{{BINDGEN}}" in c or "scripts/dtc/dtc" in c:
                     try:
                         ctoks = shlex.split(c)
                     except ValueError:
                         ctoks = c.split()
                     for ct in ctoks:
-                        if ct.endswith((".c", ".S", ".s", ".lds.S", ".dts", ".dtsi")):
+                        if ct.endswith(".rs") and ct.startswith("{{SRCTREE}}/"):
+                            sr = scanner._exists_src(ct[len("{{SRCTREE}}/"):])
+                            if sr:
+                                rs_s, rs_g = scan_rust_crate_files(scanner, "src", sr, tgt)
+                                src_deps.update(rs_s | {sr})
+                                gen_deps.update(rs_g)
+                        elif ct.endswith((".c", ".S", ".s", ".lds.S", ".dts", ".dtsi")):
                             if ct.startswith("{{SRCTREE}}/"):
                                 sr = scanner._exists_src(ct[len("{{SRCTREE}}/"):])
                                 if sr:
@@ -982,6 +1145,13 @@ def normalize_trace(
             deps_g.extend(nd["gen_incbins"])
             if nd.get("objtool_args") is not None and "tools/objtool/objtool" in nodes:
                 deps_g.append("tools/objtool/objtool")
+        elif nd["kind"] == "rust_crate":
+            if nd["src_tree"] == "obj":
+                deps_g.append(nd["src_rel"])
+            deps_g.extend(nd["gen_deps"])
+            deps_g.extend(nd["crate_deps"])
+            if nd.get("objtool_args") is not None and "tools/objtool/objtool" in nodes:
+                deps_g.append("tools/objtool/objtool")
         elif nd["kind"] == "archive":
             deps_g.extend(nd["members"])
         elif nd["kind"] == "gen_action":
@@ -1121,5 +1291,10 @@ def normalize_trace(
             "generated_headers": sdk_gen_headers,
             "has_objtool": "tools/objtool/objtool" in pruned_nodes,
             "module_common_o_rel": ".module-common.o" if ".module-common.o" in pruned_nodes else ("scripts/module-common.o" if "scripts/module-common.o" in pruned_nodes else ""),
+            "rust_target_json": "rust/target.json" if "rust/target.json" in pruned_nodes else "",
+            "rust_rmetas": sorted(k for k in (set(pruned_nodes.keys()) | set(pruned_aliases.keys())) if k.startswith("rust/lib") and k.endswith(".rmeta")),
+            "rust_proc_macros": sorted(k for k in pruned_nodes if k.startswith("rust/lib") and k.endswith(".{{PROC_MACRO_EXT}}")),
+            "rust_generated_rs": sorted(k for k in pruned_nodes if k.startswith("rust/") and k.endswith(".rs")),
+            "rust_module_flags": next((list(pruned_nodes[t]["rustc_flags"]) for t in sorted(pruned_nodes) if pruned_nodes[t]["kind"] == "rust_crate" and ("--cfg=MODULE" in pruned_nodes[t]["rustc_flags"] or "MODULE" in " ".join(pruned_nodes[t]["rustc_flags"]))), []),
         },
     }

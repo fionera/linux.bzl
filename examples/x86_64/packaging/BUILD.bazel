@@ -2,6 +2,8 @@ load(
     "//:linux.bzl",
     "linux_initramfs",
     "linux_modules_install",
+    "linux_rust_project",
+    "linux_savedefconfig",
     "linux_uapi_headers",
 )
 
@@ -90,4 +92,18 @@ linux_initramfs(
         "/etc/motd": "motd",
     },
     modules = ":modules_tree_6_12_raw",
+)
+
+
+linux_savedefconfig(
+    name = "savedefconfig_6_12",
+    kconfig_conf = "@linux_6_12//:kconfig_conf",
+    kconfig_files = ["@linux_6_12//:kconfig_files"],
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    srctree_anchor = "@linux_6_12//:Makefile",
+)
+
+linux_rust_project(
+    name = "rust_project_6_12",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
 )

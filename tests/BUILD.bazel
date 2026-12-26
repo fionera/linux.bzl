@@ -6,6 +6,7 @@ zero_shell_py_test(
     main = "exporter_test.py",
     srcs = [
         "//linux/exporter:emit_bazel.py",
+        "//linux/exporter:emit_rust_project.py",
         "//linux/exporter:normalize_ir.py",
         "//linux/exporter:scan_includes.py",
     ],
@@ -16,6 +17,8 @@ cc_test(
     srcs = ["runner_test.c"],
     copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
     data = [
+        "//linux/tools:initramfs_builder",
+        "//linux/tools:kbuild_cc_runner",
         "//linux/tools:kbuild_exec_runner",
         "@rules_linux_bash//:bash",
         "@rules_linux_toybox//:toybox",

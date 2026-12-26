@@ -62,7 +62,14 @@ def _kernel_sdk_impl(ctx):
         module_btf_enabled = ctx.attr.module_btf_enabled,
         module_btf_flags = list(ctx.attr.module_btf_flags),
         source_files = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.source_files]),
-        rust_sdk = None,
+        rust_sdk = struct(
+            target_json = ctx.file.rust_target_json,
+            rustc_cfg = cfg.rustc_cfg,
+            rmetas = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.rust_rmetas]),
+            proc_macros = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.rust_proc_macros]),
+            generated_rs = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.rust_generated_rs]),
+            rust_module_flags = list(ctx.attr.rust_module_flags),
+        ) if (ctx.attr.rust_rmetas or ctx.attr.rust_module_flags) else None,
         kdir_files = depset(
             direct = [cfg.config, cfg.auto_conf, cfg.autoconf_h, ctx.file.kernel_release, ctx.file.module_symvers, ctx.file.module_lds, ctx.file.modpost],
             transitive = [t[DefaultInfo].files for t in ctx.attr.generated_headers],
@@ -113,5 +120,10 @@ kernel_sdk = rule(
         "module_btf_enabled": attr.bool(default = False),
         "module_btf_flags": attr.string_list(default = []),
         "source_files": attr.label_list(allow_files = True, default = []),
+        "rust_target_json": attr.label(allow_single_file = True),
+        "rust_rmetas": attr.label_list(allow_files = True, default = []),
+        "rust_proc_macros": attr.label_list(allow_files = True, default = []),
+        "rust_generated_rs": attr.label_list(allow_files = True, default = []),
+        "rust_module_flags": attr.string_list(default = []),
     },
 )

@@ -356,3 +356,92 @@ class IncludeScanner:
             gen_hdrs.discard(_norm(src_rel))
 
         return src_hdrs, gen_hdrs, src_incbins, gen_incbins
+
+
+_RE_RUST_MOD = re.compile(r'(?:#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]\s*)?(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;')
+_RE_RUST_INC_LIT = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*"([^"]+)"\s*\)')
+_RE_RUST_INC_OBJ = re.compile(r'\binclude(?:_str|_bytes)?!\s*\(\s*concat!\s*\(\s*env!\s*\(\s*"OBJTREE"\s*\)\s*,\s*"([^"]+)"\s*\)\s*\)')
+
+
+def scan_rust_crate_files(
+    scanner: "IncludeScanner",
+    src_tree: str,
+    src_rel: str,
+    consumer_target: str,
+) -> Tuple[Set[str], Set[str]]:
+    """Recursively scans Rust `mod foo;`, `#[path = "..."]`, and `include!`/`include_str!`/`OBJTREE` files."""
+    consumer_order = scanner.make_order.get(consumer_target, 10**9)
+    src_deps: Set[str] = set()
+    gen_deps: Set[str] = set()
+    visited: Set[Tuple[str, str]] = set()
+    stack: List[Tuple[str, str]] = [(src_tree, _norm(src_rel))]
+
+    while stack:
+        tree, rel = stack.pop()
+        if (tree, rel) in visited:
+            continue
+        visited.add((tree, rel))
+        abs_p = os.path.join(scanner.srctree if tree == "src" else scanner.objtree, rel)
+        try:
+            with open(abs_p, "r", encoding="utf-8", errors="ignore") as f:
+                text = f.read()
+        except OSError:
+            continue
+
+        cur_dir = posixpath.dirname(rel) or "."
+        base = posixpath.basename(rel)
+        mod_stem = base[:-3] if base.endswith(".rs") else base
+
+        # 1. `include!(concat!(env!("OBJTREE"), "/rust/..."))`
+        for m in _RE_RUST_INC_OBJ.finditer(text):
+            g_rel = _norm(m.group(1).lstrip("/"))
+            if scanner._allowed_gen(g_rel, consumer_order):
+                gen_deps.add(g_rel)
+                if g_rel.endswith(".rs"):
+                    stack.append(("obj", g_rel))
+
+        # 2. `include!("...")`, `include_str!("...")`, `include_bytes!("...")`
+        for m in _RE_RUST_INC_LIT.finditer(text):
+            inc = m.group(1)
+            cand = _norm(f"{cur_dir}/{inc}" if cur_dir != "." else inc)
+            if scanner._allowed_gen(cand, consumer_order):
+                gen_deps.add(cand)
+                if cand.endswith(".rs"):
+                    stack.append(("obj", cand))
+            else:
+                sr = scanner._exists_src(cand)
+                if sr:
+                    src_deps.add(sr)
+                    if sr.endswith(".rs"):
+                        stack.append(("src", sr))
+
+        # 3. `mod foo;` and `#[path = "..."] mod foo;`
+        for m in _RE_RUST_MOD.finditer(text):
+            explicit_path, mod_name = m.group(1), m.group(2)
+            cands = []
+            if explicit_path:
+                cands.append(_norm(f"{cur_dir}/{explicit_path}" if cur_dir != "." else explicit_path))
+            else:
+                if base in ("lib.rs", "mod.rs", "main.rs"):
+                    cands.append(_norm(f"{cur_dir}/{mod_name}.rs" if cur_dir != "." else f"{mod_name}.rs"))
+                    cands.append(_norm(f"{cur_dir}/{mod_name}/mod.rs" if cur_dir != "." else f"{mod_name}/mod.rs"))
+                else:
+                    cands.append(_norm(f"{cur_dir}/{mod_stem}/{mod_name}.rs" if cur_dir != "." else f"{mod_stem}/{mod_name}.rs"))
+                    cands.append(_norm(f"{cur_dir}/{mod_stem}/{mod_name}/mod.rs" if cur_dir != "." else f"{mod_stem}/{mod_name}/mod.rs"))
+                    cands.append(_norm(f"{cur_dir}/{mod_name}.rs" if cur_dir != "." else f"{mod_name}.rs"))
+            for c in cands:
+                if scanner._allowed_gen(c, consumer_order):
+                    gen_deps.add(c)
+                    stack.append(("obj", c))
+                    break
+                sr = scanner._exists_src(c)
+                if sr:
+                    src_deps.add(sr)
+                    stack.append(("src", sr))
+                    break
+
+    if src_tree == "src":
+        src_deps.discard(_norm(src_rel))
+    else:
+        gen_deps.discard(_norm(src_rel))
+    return src_deps, gen_deps

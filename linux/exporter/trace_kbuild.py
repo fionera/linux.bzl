@@ -206,6 +206,17 @@ exec {shlex.quote(pahole_abs)} "${{ARGS[@]}}"
         bash_abs,
         f'export PERL5LIB={shlex.quote(p5l)}\nexec {shlex.quote(perl_abs)} "$@"',
     )
+    if host_tools.get("rustc"):
+        rustc_abs = _resolve_rf(rf_root, host_tools["rustc"])
+        bindgen_abs = _resolve_rf(rf_root, host_tools["bindgen"])
+        rlib_src_abs = _resolve_rf(rf_root, host_tools["rust_lib_src"])
+        libclang_abs = _resolve_rf(rf_root, host_tools["libclang"]) if host_tools.get("libclang") else ""
+        resolved_tools["RUSTC"] = rustc_abs
+        resolved_tools["BINDGEN"] = bindgen_abs
+        resolved_tools["RUST_LIB_SRC"] = rlib_src_abs
+        _write_exec_script(os.path.join(shim_dir, "kbuild-rustc"), bash_abs, f'exec {shlex.quote(rustc_abs)} "$@"')
+        bg_prefix = f'export LIBCLANG_PATH={shlex.quote(os.path.dirname(libclang_abs))}\n' if libclang_abs else ""
+        _write_exec_script(os.path.join(shim_dir, "kbuild-bindgen"), bash_abs, f'{bg_prefix}exec {shlex.quote(bindgen_abs)} "$@"')
 
     # Relocate exec HOSTCC / HOSTCXX flags to absolute runfiles paths
     def reloc_flags(fls: List[str]) -> List[str]:
@@ -321,7 +332,7 @@ for a in "$@"; do
   esac
 done
 case "$OUT" in
-  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*.nvhe.o|*.pi.o|*arch/arm64/kvm/hyp/nvhe/*|*arch/arm64/kernel/pi/*|*arch/x86/boot/*|*arch/arm64/boot/*|*arch/arm/boot/*|*arch/riscv/boot/*|*.dtb*|*.dtbo*|*.dts*|*scripts/*|*tools/*|*kernel/module/version.o|*.mod.o) PASS=1 ;;
+  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*.nvhe.o|*.pi.o|*arch/arm64/kvm/hyp/nvhe/*|*arch/arm64/kernel/pi/*|*arch/x86/boot/*|*arch/arm64/boot/*|*arch/arm/boot/*|*arch/riscv/boot/*|*.dtb*|*.dtbo*|*.dts*|*rust/*|*scripts/*|*tools/*|*kernel/module/version.o|*.mod.o) PASS=1 ;;
 esac
 if [ "$PASS" = 1 ] || [ "$IS_C" = 0 ]; then
   exec {shlex.quote(t_cc)} {t_pref_q} "$@"
@@ -447,8 +458,9 @@ def run_single_config(
             "HOSTPKG_CONFIG": "kbuild-pkg-config",
             "M4": os.path.join(shim_dir, "m4"),
             "BISON_PKGDATADIR": os.path.join(os.path.dirname(os.path.dirname(tool_paths["BISON"])), "data"),
-            "RUSTC": "false",
-            "BINDGEN": "false",
+            "RUSTC": "kbuild-rustc" if host_tools.get("rustc") else "false",
+            "BINDGEN": "kbuild-bindgen" if host_tools.get("bindgen") else "false",
+            "RUST_LIB_SRC": tool_paths.get("RUST_LIB_SRC", ""),
             "PAHOLE": "pahole",
             "KCONFIG_CONFIG": ".config",
             "KCONFIG_AUTOCONFIG": "include/config/auto.conf",
@@ -532,6 +544,7 @@ def run_single_config(
             "AWK=gawk",
             "BC=bc",
             "PAHOLE=pahole",
+        ] + ([f"RUSTC=kbuild-rustc", f"BINDGEN=kbuild-bindgen", f"RUST_LIB_SRC={tool_paths.get('RUST_LIB_SRC', '')}"] if host_tools.get("rustc") else []) + [
             "V=0",
         ]
         if cfg["compiler"] == "clang":

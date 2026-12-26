@@ -4,7 +4,10 @@ load("@rules_linux//linux/private:cc_object.bzl", "kernel_cc_object")
 load("@rules_linux//linux/private:gen_action.bzl", "kernel_gen_action")
 load("@rules_linux//linux/private:kconfig.bzl", "kernel_kconfig")
 load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")
+load("@rules_linux//linux/private:packaging.bzl", "linux_uapi_headers")
+load("@rules_linux//linux/private:rust_crate.bzl", "kernel_rust_crate")
 load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")
+load("@rules_linux//linux/private:symver.bzl", "kernel_symver")
 load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")
 
 package(default_visibility = ["//visibility:public"])
@@ -34,9 +37,9 @@ kernel_kconfig(
     arch = "x86_64",
     base_config = "allnoconfig",
     expected_config_sha256 = select({
-        ":_cfg_clang_base": "734507597eb2d3bead7bb17071ceda20f77c1524834ec6e77eb511c3841b8e84",
-        ":_cfg_clang_debug": "7c2abe0c7896645d6bded292010123b8d8f668c35a1fe36b7bec433fd7252ea1",
-        ":_cfg_gcc_base": "8ce1a8fa09ec783c5027bc1a78e0ebfbd23b95e365ed7130c9308f62378abf60",
+        ":_cfg_clang_base": "3919d3226d7e83d4cee60f900ac5dab88d59d8702c684f5b9bb115355dbb6ddd",
+        ":_cfg_clang_debug": "c6fd38ead64e0cef0755c170fbb63423b8cd817d810dd65f37538d90a70f9d7d",
+        ":_cfg_gcc_base": "2490eaddcc1f03a63ab71e5317d1562e4fa8835bde37a6e92872c93a82eec8ee",
     }),
     fragments = select({
         ":_cfg_clang_base": [
@@ -269,7 +272,7 @@ kernel_cc_object(
 kernel_gen_action(
     name = "t__Module.symvers",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "scripts/mod/modpost -M   -E     -o Module.symvers -n -T modules.order vmlinux.o",
     ],
     deps = [
@@ -7735,8 +7738,7 @@ kernel_gen_action(
     cmds = [
         "{{LD}} -o arch/x86/entry/vdso/vdso64.so.dbg -shared --hash-style=both --build-id=sha1  --eh-frame-hdr -Bsymbolic -z noexecstack -m elf_x86_64 -soname linux-vdso.so.1 --no-undefined -z max-page-size=4096 -T arch/x86/entry/vdso/vdso.lds arch/x86/entry/vdso/vdso-note.o arch/x86/entry/vdso/vclock_gettime.o arch/x86/entry/vdso/vgetcpu.o arch/x86/entry/vdso/vgetrandom.o arch/x86/entry/vdso/vgetrandom-chacha.o && sh {{SRCTREE}}/arch/x86/entry/vdso/checkundef.sh '{{NM}}' 'arch/x86/entry/vdso/vdso64.so.dbg'; if {{READELF}} -rW arch/x86/entry/vdso/vdso64.so.dbg | grep -v _NONE | grep -q \" R_\\w*_\"; then (echo >&2 \"arch/x86/entry/vdso/vdso64.so.dbg: dynamic relocations are not supported\"; rm -f arch/x86/entry/vdso/vdso64.so.dbg; false); fi",
     ],
-    deps = select({
-        ":_cfg_clang_base": [
+    deps = [
         "@linux_6_12//:arch/x86/entry/vdso/checkundef.sh",
         "@linux_6_12//:include/linux/compiler-version.h",
         "@linux_6_12//:include/linux/kconfig.h",
@@ -7750,33 +7752,6 @@ kernel_gen_action(
         ":_kconfig_auto_conf",
         ":_kconfig_autoconf_h",
     ],
-        ":_cfg_clang_debug": [
-        "@linux_6_12//:arch/x86/entry/vdso/checkundef.sh",
-        "@linux_6_12//:include/linux/compiler-version.h",
-        "@linux_6_12//:include/linux/kconfig.h",
-        ":t__arch__x86__entry__vdso__vclock_gettime.o",
-        ":t__arch__x86__entry__vdso__vdso-note.o",
-        ":t__arch__x86__entry__vdso__vdso.lds",
-        ":t__arch__x86__entry__vdso__vgetcpu.o",
-        ":t__arch__x86__entry__vdso__vgetrandom-chacha.o",
-        ":t__arch__x86__entry__vdso__vgetrandom.o",
-        ":_kconfig_auto_conf",
-        ":_kconfig_autoconf_h",
-    ],
-        ":_cfg_gcc_base": [
-        "@linux_6_12//:arch/x86/entry/vdso/checkundef.sh",
-        "@linux_6_12//:include/linux/compiler-version.h",
-        "@linux_6_12//:include/linux/kconfig.h",
-        ":t__arch__x86__entry__vdso__vclock_gettime.o",
-        ":t__arch__x86__entry__vdso__vdso-note.o",
-        ":t__arch__x86__entry__vdso__vdso.lds",
-        ":t__arch__x86__entry__vdso__vgetcpu.o",
-        ":t__arch__x86__entry__vdso__vgetrandom-chacha.o",
-        ":t__arch__x86__entry__vdso__vgetrandom.o",
-        ":_kconfig_auto_conf",
-        ":_kconfig_autoconf_h",
-    ],
-    }),
     env = select({
         ":_cfg_clang_base": {
         "AFLAGS_KERNEL": "",
@@ -47568,7 +47543,19 @@ kernel_gen_action(
     cmds = [
         "{{NM}} arch/x86/realmode/rm/header.o arch/x86/realmode/rm/trampoline_64.o arch/x86/realmode/rm/stack.o arch/x86/realmode/rm/reboot.o | sed -n -r -e 's/^([0-9a-fA-F]+) [ABCDGRSTVW] (.+)$/pa_\\2 = \\2;/p' | sort | uniq > arch/x86/realmode/rm/pasyms.h",
     ],
-    deps = [
+    deps = select({
+        ":_cfg_clang_base": [
+        "@linux_6_12//:include/linux/compiler-version.h",
+        "@linux_6_12//:include/linux/kconfig.h",
+        ":t__arch__x86__kernel__vmlinux.lds",
+        ":t__arch__x86__realmode__rm__header.o",
+        ":t__arch__x86__realmode__rm__reboot.o",
+        ":t__arch__x86__realmode__rm__stack.o",
+        ":t__arch__x86__realmode__rm__trampoline_64.o",
+        ":_kconfig_auto_conf",
+        ":_kconfig_autoconf_h",
+    ],
+        ":_cfg_clang_debug": [
         "@linux_6_12//:include/linux/compiler-version.h",
         "@linux_6_12//:include/linux/kconfig.h",
         ":t__arch__x86__realmode__rm__header.o",
@@ -47578,6 +47565,18 @@ kernel_gen_action(
         ":_kconfig_auto_conf",
         ":_kconfig_autoconf_h",
     ],
+        ":_cfg_gcc_base": [
+        "@linux_6_12//:include/linux/compiler-version.h",
+        "@linux_6_12//:include/linux/kconfig.h",
+        ":t__arch__x86__kernel__vmlinux.lds",
+        ":t__arch__x86__realmode__rm__header.o",
+        ":t__arch__x86__realmode__rm__reboot.o",
+        ":t__arch__x86__realmode__rm__stack.o",
+        ":t__arch__x86__realmode__rm__trampoline_64.o",
+        ":_kconfig_auto_conf",
+        ":_kconfig_autoconf_h",
+    ],
+    }),
     env = select({
         ":_cfg_clang_base": {
         "AFLAGS_KERNEL": "",
@@ -166111,7 +166110,7 @@ kernel_gen_action(
 kernel_gen_action(
     name = "t__scripts__mod__modpost",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "{{HOSTCC}}   -o scripts/mod/modpost scripts/mod/modpost.o scripts/mod/file2alias.o scripts/mod/sumversion.o scripts/mod/symsearch.o",
     ],
     deps = [
@@ -166150,7 +166149,7 @@ kernel_gen_action(
 kernel_gen_action(
     name = "t__scripts__mod__modpost.o",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "{{HOSTCC}} -Wp,-MMD,scripts/mod/.modpost.o.d -Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu11   -I {{SRCTREE}}/scripts/include   -I ./scripts/mod -c -o scripts/mod/modpost.o {{SRCTREE}}/scripts/mod/modpost.c",
     ],
     deps = [
@@ -168827,6 +168826,7 @@ kernel_sdk(
         "-D__KBUILD_MODNAME=kmod_.module_common.o",
     ],
     }),
+    module_common_o = ":t__.module-common.o",
     module_ld_flags = select({
         ":_cfg_clang_base": [
         "-m",
@@ -168861,6 +168861,12 @@ kernel_sdk(
     modules_builtin_modinfo = ":t__modules.builtin.modinfo",
     modules_order = ":t__modules.order",
     objtool = ":t__tools__objtool__objtool",
+    modpost_flags = [
+        "-M",
+        "-E",
+    ],
+    sign_file = "@linux_6_12//:sign_file",
+    source_files = ["@linux_6_12//:source"],
     source_headers = ["@linux_6_12//:headers"],
     srcarch = "x86",
     srctree_anchor = "@linux_6_12//:Makefile",
@@ -168883,3 +168889,11 @@ alias(name = "modules_order", actual = ":t__modules.order")
 alias(name = "modules_builtin", actual = ":t__modules.builtin")
 alias(name = "modules_builtin_modinfo", actual = ":t__modules.builtin.modinfo")
 alias(name = "configfs_ko", actual = ":t__fs__configfs__configfs.ko")
+filegroup(name = "dtbs", srcs = [])
+linux_uapi_headers(
+    name = "uapi_headers",
+    arch = "x86_64",
+    srcarch = "x86",
+    srctree_anchor = "@linux_6_12//:Makefile",
+    uapi_files = ["@linux_6_12//:uapi_files"],
+)

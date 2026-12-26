@@ -14,6 +14,8 @@ def _kernel_kconfig_impl(ctx):
     eg_tcs = ctx.exec_groups["linux_host"].toolchains
     host_tools = eg_tcs["//linux/toolchains:host_tools_toolchain_type"].host_tools
     elf_btf = eg_tcs["//linux/toolchains:elf_btf_toolchain_type"].elf_btf
+    rust_tc = eg_tcs["//linux/toolchains:rust_toolchain_type"]
+    rust_info = rust_tc.rust_info if rust_tc != None else None
     binutils_tc = ctx.toolchains["//linux/toolchains:binutils_toolchain_type"]
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
@@ -62,8 +64,8 @@ def _kernel_kconfig_impl(ctx):
         'export OBJCOPY="kbuild-objcopy"',
         'export READELF="kbuild-readelf"',
         'export STRIP="kbuild-strip"',
-        'export RUSTC="false"',
-        'export BINDGEN="false"',
+        'export RUSTC="' + ("kbuild-rustc" if rust_info != None else "false") + '"',
+        'export BINDGEN="' + ("kbuild-bindgen" if rust_info != None else "false") + '"',
         'export PAHOLE="pahole"',
         'export KCONFIG_CONFIG=".config"',
         'export KCONFIG_AUTOCONFIG="include/config/auto.conf"',
@@ -144,6 +146,11 @@ def _kernel_kconfig_impl(ctx):
         args.add("--wrapper", "kbuild-readelf=exec \"$RL_EXECROOT/" + target_cc.readelf + "\" \"$@\"")
     if target_cc.strip:
         args.add("--wrapper", "kbuild-strip=exec \"$RL_EXECROOT/" + target_cc.strip + "\" \"$@\"")
+    if rust_info != None:
+        args.add("--wrapper", 'kbuild-rustc=exec "$RL_EXECROOT/' + rust_info.rustc.path + '" "$@"')
+        bg_body = ('export LIBCLANG_PATH="$RL_EXECROOT/' + rust_info.libclang.dirname + '"\n' if rust_info.libclang != None else '') + 'exec "$RL_EXECROOT/' + rust_info.bindgen.path + '" "$@"'
+        args.add("--wrapper", "kbuild-bindgen=" + bg_body)
+        args.add("--env", "RUST_LIB_SRC=" + rust_info.rust_lib_src)
     for k, v in REPRODUCIBLE_ENV.items():
         args.add("--env", k + "=" + v)
 
@@ -156,7 +163,7 @@ def _kernel_kconfig_impl(ctx):
         exec_group = "linux_host",
         tools = depset(
             direct = [ctx.executable.kconfig_conf, ctx.executable._exec_runner],
-            transitive = [host_tools.all_files, elf_btf.all_files, target_cc.all_files],
+            transitive = [host_tools.all_files, elf_btf.all_files, target_cc.all_files] + ([rust_info.all_files] if rust_info != None else []),
         ),
         inputs = inputs,
         outputs = [dot_config, auto_conf, auto_conf_cmd, autoconf_h, rustc_cfg],

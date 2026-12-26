@@ -99,3 +99,23 @@ toolchain(
     toolchain = ":gcc_x86_64_binutils_impl",
     toolchain_type = "//linux/toolchains:binutils_toolchain_type",
 )
+
+# macOS arm64 exec host + Linux x86_64 RBE exec platform (for cross-OS exec_groups routing)
+platform(
+    name = "host_macos_arm64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+        "//config:compiler_clang",
+    ],
+)
+
+platform(
+    name = "exec_linux_rbe",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "@llvm//constraints/libc:gnu.2.34",
+        "//config:compiler_clang",
+    ],
+)

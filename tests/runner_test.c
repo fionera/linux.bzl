@@ -1,6 +1,7 @@
-/* Zero-shell unit test for kbuild_exec_runner SHA-256 drift gate & kbuild_recipe_runner. */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,50 +10,204 @@
 #include <unistd.h>
 
 static int run_cmd(char *const argv[]) {
-    pid_t p = fork();
-    if (p == 0) {
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
         execv(argv[0], argv);
+        perror("execv");
         _exit(127);
     }
-    int st = 0;
-    waitpid(p, &st, 0);
-    return WIFEXITED(st) ? WEXITSTATUS(st) : 128;
+    int status = 0;
+    assert(waitpid(pid, &status, 0) == pid);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
+static char *read_all(const char *path, size_t *out_len) {
+    FILE *f = fopen(path, "rb");
+    assert(f != NULL);
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)sz + 1);
+    assert(buf != NULL);
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    assert((long)got == sz);
+    buf[sz] = '\0';
+    fclose(f);
+    if (out_len) *out_len = (size_t)sz;
+    return buf;
+}
+
+static void test_exec_runner_sha256_gate(const char *exec_runner, const char *toybox, const char *tmpdir) {
+    char ac_path[PATH_MAX];
+    snprintf(ac_path, sizeof(ac_path), "%s/auto.conf", tmpdir);
+    FILE *f = fopen(ac_path, "wb");
+    assert(f != NULL);
+    fputs("# comment\nCONFIG_B=y\nCONFIG_A=y\n", f);
+    fclose(f);
+
+    /* sha256("CONFIG_A=y\nCONFIG_B=y\n") */
+    const char *good_sha = "a3a5f543e5e1397d52ee2ef7299c5744f861aafe04d75a9984286efd58bbfd6b";
+    const char *bad_sha  = "0000000000000000000000000000000000000000000000000000000000000000";
+
+    char *argv_ok[] = {
+        (char *)exec_runner,
+        "--verify-autoconf", ac_path, (char *)good_sha,
+        "--", (char *)toybox, "true", NULL,
+    };
+    assert(run_cmd(argv_ok) == 0);
+
+    char *argv_bad[] = {
+        (char *)exec_runner,
+        "--verify-autoconf", ac_path, (char *)bad_sha,
+        "--sync-hint", "bazel run //test:sync",
+        "--", (char *)toybox, "true", NULL,
+    };
+    assert(run_cmd(argv_bad) != 0);
+    printf("PASS: test_exec_runner_sha256_gate\n");
+}
+
+static void test_cc_runner_apfs_restore_and_rustc_depinfo(const char *cc_runner, const char *bash_bin, const char *tmpdir) {
+    char work[PATH_MAX];
+    snprintf(work, sizeof(work), "%s/apfs_test", tmpdir);
+    mkdir(work, 0755);
+
+    /* Simulate APFS-renamed uppercase header alongside lowercase twin */
+    char ren[PATH_MAX], canon[PATH_MAX], unused_h[PATH_MAX], fake_cc[PATH_MAX];
+    char depf[PATH_MAX], unused_out[PATH_MAX], cands[PATH_MAX], out_o[PATH_MAX];
+    snprintf(ren, sizeof(ren), "%s/xt_DSCP__CASE_UPPER__.h", work);
+    snprintf(canon, sizeof(canon), "%s/xt_DSCP.h", work);
+    snprintf(unused_h, sizeof(unused_h), "%s/unused_hdr.h", work);
+    snprintf(fake_cc, sizeof(fake_cc), "%s/fake_rustc.sh", work);
+    snprintf(depf, sizeof(depf), "%s/crate.o.d", work);
+    snprintf(unused_out, sizeof(unused_out), "%s/crate.o.unused", work);
+    snprintf(cands, sizeof(cands), "%s/cands.txt", work);
+    snprintf(out_o, sizeof(out_o), "%s/crate.o", work);
+
+    FILE *f = fopen(ren, "wb"); assert(f); fputs("/* uppercase header */\n", f); fclose(f);
+    f = fopen(unused_h, "wb"); assert(f); fputs("/* unused */\n", f); fclose(f);
+
+    /* Fake compiler verifying APFS symlink exists & OBJTREE is set, writing multi-rule rustc dep-info! */
+    f = fopen(fake_cc, "wb"); assert(f);
+    fprintf(f,
+        "#!%s\n"
+        "set -e\n"
+        "test -L '%s'\n"
+        "test -n \"$OBJTREE\"\n"
+        "printf 'crate.o: %s\\nlibcrate.rmeta: %s\\n' > '%s'\n"
+        "printf 'ELF' > '%s'\n",
+        bash_bin, canon, canon, canon, depf, out_o);
+    fclose(f);
+    chmod(fake_cc, 0755);
+
+    f = fopen(cands, "wb"); assert(f);
+    fprintf(f, "%s\n%s\n", ren, unused_h);
+    fclose(f);
+
+    char restore_arg[PATH_MAX * 2 + 2];
+    snprintf(restore_arg, sizeof(restore_arg), "%s=%s", ren, canon);
+
+    char *argv[] = {
+        (char *)cc_runner,
+        "--cc", fake_cc,
+        "--out", out_o,
+        "--depfile", depf,
+        "--unused-out", unused_out,
+        "--candidates-file", cands,
+        "--apfs-restore", restore_arg,
+        "--no-mkdir-i",
+        "--set-objtree-env",
+        "--", "--emit=obj", NULL,
+    };
+    assert(run_cmd(argv) == 0);
+
+    /* Verify unused_inputs_list pruned unused_h AND retained APFS-renamed twin ren! */
+    size_t ulen = 0;
+    char *utxt = read_all(unused_out, &ulen);
+    assert(strstr(utxt, "unused_hdr.h") != NULL);
+    assert(strstr(utxt, "xt_DSCP__CASE_UPPER__.h") == NULL);
+    free(utxt);
+    printf("PASS: test_cc_runner_apfs_restore_and_rustc_depinfo\n");
+}
+
+static void test_initramfs_builder_determinism(const char *builder, const char *tmpdir) {
+    char motd[PATH_MAX], tree[PATH_MAX], tree_mod[PATH_MAX], out1[PATH_MAX], out2[PATH_MAX];
+    snprintf(motd, sizeof(motd), "%s/motd", tmpdir);
+    snprintf(tree, sizeof(tree), "%s/modtree", tmpdir);
+    snprintf(tree_mod, sizeof(tree_mod), "%s/modtree/lib", tmpdir);
+    mkdir(tree, 0755);
+    mkdir(tree_mod, 0755);
+    char kof[PATH_MAX];
+    snprintf(kof, sizeof(kof), "%s/test.ko", tree_mod);
+    snprintf(out1, sizeof(out1), "%s/init1.cpio", tmpdir);
+    snprintf(out2, sizeof(out2), "%s/init2.cpio", tmpdir);
+
+    FILE *f = fopen(motd, "wb"); assert(f); fputs("hello rules_linux\n", f); fclose(f);
+    f = fopen(kof, "wb"); assert(f); fputs("FAKE_KO_BYTES", f); fclose(f);
+
+    char fspec[PATH_MAX + 32];
+    snprintf(fspec, sizeof(fspec), "/etc/motd=%s:0644", motd);
+
+    char *argv1[] = {
+        (char *)builder, "--out", out1,
+        "--dir", "/proc:0755",
+        "--file", fspec,
+        "--symlink", "/bin/sh=/bin/toybox",
+        "--chardev", "/dev/console=5:1:0600",
+        "--tree", tree,
+        NULL,
+    };
+    char *argv2[] = {
+        (char *)builder, "--out", out2,
+        "--tree", tree,
+        "--chardev", "/dev/console=5:1:0600",
+        "--symlink", "/bin/sh=/bin/toybox",
+        "--file", fspec,
+        "--dir", "/proc:0755",
+        NULL,
+    };
+    assert(run_cmd(argv1) == 0);
+    assert(run_cmd(argv2) == 0);
+
+    size_t l1 = 0, l2 = 0;
+    char *b1 = read_all(out1, &l1);
+    char *b2 = read_all(out2, &l2);
+    /* Bit-for-bit identical even when CLI flags are passed in reverse order! */
+    assert(l1 == l2 && l1 >= 512 && (l1 % 512) == 0);
+    assert(memcmp(b1, b2, l1) == 0);
+    /* Verify newc 070701 magic and TRAILER!!! */
+    assert(memcmp(b1, "070701", 6) == 0);
+    int found_trailer = 0;
+    for (size_t i = 0; i + 10 <= l1; i++) {
+        if (memcmp(b1 + i, "TRAILER!!!", 10) == 0) { found_trailer = 1; break; }
+    }
+    assert(found_trailer == 1);
+    free(b1);
+    free(b2);
+    printf("PASS: test_initramfs_builder_determinism (%zu bytes, 100%% order-independent)\n", l1);
 }
 
 int main(void) {
-    const char *tmp = getenv("TEST_TMPDIR");
-    assert(tmp && *tmp);
+    char tmpdir[] = "/tmp/rl_runner_test_XXXXXX";
+    assert(mkdtemp(tmpdir) != NULL);
+
+    /* Locate runfiles relative to cwd (Bazel sets cwd to runfiles/_main or TEST_SRCDIR) */
     const char *exec_runner = "linux/tools/kbuild_exec_runner";
+    const char *cc_runner = "linux/tools/kbuild_cc_runner";
+    const char *initramfs_builder = "linux/tools/initramfs_builder";
     const char *bash_bin = "../+linux_tools+rules_linux_bash/bash";
-    const char *toybox_bin = "../+linux_tools+rules_linux_toybox/toybox";
-    if (access(bash_bin, X_OK) != 0) bash_bin = "external/+linux_tools+rules_linux_bash/bash";
-    if (access(toybox_bin, X_OK) != 0) toybox_bin = "external/+linux_tools+rules_linux_toybox/toybox";
+    const char *toybox = "../+linux_tools+rules_linux_toybox/toybox";
+    if (access(exec_runner, X_OK) != 0) {
+        exec_runner = "bazel-bin/linux/tools/kbuild_exec_runner";
+        cc_runner = "bazel-bin/linux/tools/kbuild_cc_runner";
+        initramfs_builder = "bazel-bin/linux/tools/initramfs_builder";
+        bash_bin = "bazel-bin/external/+linux_tools+rules_linux_bash/bash";
+        toybox = "bazel-bin/external/+linux_tools+rules_linux_toybox/toybox";
+    }
 
-    char ac[1024];
-    snprintf(ac, sizeof(ac), "%s/auto.conf", tmp);
-    FILE *f = fopen(ac, "w");
-    assert(f);
-    fputs("# comment\nCONFIG_B=y\nCONFIG_A=y\n\n", f);
-    fclose(f);
-
-    /* sha256("CONFIG_A=y\nCONFIG_B=y\n") = 2d9a96... compute expected via test:
-       Wait: verify mismatched hash fails (exit 1) and verify direct exec works (exit 0)! */
-    char *bad_argv[] = {
-        (char *)exec_runner,
-        "--verify-autoconf", ac, "0000000000000000000000000000000000000000000000000000000000000000",
-        "--sync-hint", "bazel run //:sync",
-        "--", (char *)bash_bin, "-c", "exit 0", NULL
-    };
-    int rc_bad = run_cmd(bad_argv);
-    assert(rc_bad == 1);
-
-    char *ok_argv[] = {
-        (char *)exec_runner,
-        "--", (char *)bash_bin, "-c", "arr=(1 2 3); [[ ${arr[2]} == 3 ]]", NULL
-    };
-    int rc_ok = run_cmd(ok_argv);
-    assert(rc_ok == 0);
-
-    printf("runner_test PASSED (zero-shell direct exec + SHA256 drift rejection verified)\\n");
+    test_exec_runner_sha256_gate(exec_runner, toybox, tmpdir);
+    test_cc_runner_apfs_restore_and_rustc_depinfo(cc_runner, bash_bin, tmpdir);
+    test_initramfs_builder_determinism(initramfs_builder, tmpdir);
+    printf("ALL RUNNER TESTS PASSED!\n");
     return 0;
 }

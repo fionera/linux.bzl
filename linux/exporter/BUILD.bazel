@@ -2,6 +2,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "emit_bazel.py",
+    "emit_rust_project.py",
     "normalize_ir.py",
     "scan_includes.py",
     "sync_rule.bzl",

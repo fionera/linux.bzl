@@ -9,6 +9,7 @@ LINUX_HOST_TOOLCHAINS = [
     "@rules_flex//flex:toolchain_type",
     "@rules_bison//bison:toolchain_type",
     "@rules_python//python:toolchain_type",
+    config_common.toolchain_type("//linux/toolchains:rust_toolchain_type", mandatory = False),
 ]
 
 LINUX_HOST_EXEC_GROUPS = {

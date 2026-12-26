@@ -33,6 +33,8 @@ def _kernel_gen_action_impl(ctx):
         flex_tc = eg_tcs["@rules_flex//flex:toolchain_type"].flex_toolchain
         bison_tc = eg_tcs["@rules_bison//bison:toolchain_type"].bison_toolchain
         py_tc = eg_tcs["@rules_python//python:toolchain_type"].py3_runtime
+        rust_tc = eg_tcs["//linux/toolchains:rust_toolchain_type"]
+        rust_info = rust_tc.rust_info if rust_tc != None else None
         recipe_runner = ctx.executable._linux_recipe_runner
     else:
         host_tools = ctx.toolchains["//linux/toolchains:host_tools_toolchain_type"].host_tools
@@ -42,6 +44,8 @@ def _kernel_gen_action_impl(ctx):
         flex_tc = ctx.toolchains["@rules_flex//flex:toolchain_type"].flex_toolchain
         bison_tc = ctx.toolchains["@rules_bison//bison:toolchain_type"].bison_toolchain
         py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+        rust_tc = ctx.toolchains["//linux/toolchains:rust_toolchain_type"]
+        rust_info = rust_tc.rust_info if rust_tc != None else None
         recipe_runner = ctx.executable._recipe_runner
 
     binutils_tc = ctx.toolchains["//linux/toolchains:binutils_toolchain_type"]
@@ -52,7 +56,9 @@ def _kernel_gen_action_impl(ctx):
     obj_prefix = ctx.attr.obj_prefix.rstrip("/")
     out_files = []
     out_groups = {}
-    for rel in ctx.attr.out_rels:
+    pm_ext = rust_info.proc_macro_ext if rust_info != None else "so"
+    for raw_rel in ctx.attr.out_rels:
+        rel = raw_rel.replace("{{PROC_MACRO_EXT}}", pm_ext)
         f = ctx.actions.declare_file(obj_prefix + "/" + rel)
         out_files.append(f)
         out_groups[rel] = depset([f])
@@ -60,7 +66,7 @@ def _kernel_gen_action_impl(ctx):
     if not out_files:
         fail("kernel_gen_action: out_rels must be non-empty")
 
-    first_rel = ctx.attr.out_rels[0]
+    first_rel = ctx.attr.out_rels[0].replace("{{PROC_MACRO_EXT}}", pm_ext)
     suffix = "/" + first_rel
     objtree_root = out_files[0].path[:-len(suffix)]
 
@@ -101,6 +107,10 @@ def _kernel_gen_action_impl(ctx):
             .replace("{{OPENSSL}}", "openssl")
             .replace("{{PYTHON3}}", "python3")
             .replace("{{PERL}}", "perl")
+            .replace("{{RUSTC}}", "kbuild-rustc")
+            .replace("{{BINDGEN}}", "kbuild-bindgen")
+            .replace("{{PROC_MACRO_EXT}}", pm_ext)
+            .replace("{{RUST_LIB_SRC}}", relative_path(objtree_root, rust_info.rust_lib_src) if rust_info != None else "")
         )
 
     # Build recipe script executed directly by hermetic GNU Bash 5.3 (ZERO run_shell!)
@@ -203,6 +213,10 @@ def _kernel_gen_action_impl(ctx):
         args.add("--wrapper", "kbuild-readelf=exec \"$RL_EXECROOT/" + target_cc.readelf + "\" \"$@\"")
     if target_cc.strip:
         args.add("--wrapper", "kbuild-strip=exec \"$RL_EXECROOT/" + target_cc.strip + "\" \"$@\"")
+    if rust_info != None:
+        args.add("--wrapper", 'kbuild-rustc=exec "$RL_EXECROOT/' + rust_info.rustc.path + '" "$@"')
+        bg_body = ('export LIBCLANG_PATH="$RL_EXECROOT/' + rust_info.libclang.dirname + '"\n' if rust_info.libclang != None else '') + 'exec "$RL_EXECROOT/' + rust_info.bindgen.path + '" "$@"'
+        args.add("--wrapper", "kbuild-bindgen=" + bg_body)
 
     # Wire bison/flex env (BISON_PKGDATADIR, M4) as absolute paths via $RL_EXECROOT in recipe_file
     # (already added below in script_lines before cmds!)
@@ -236,7 +250,7 @@ def _kernel_gen_action_impl(ctx):
             target_cc.all_files,
             exec_cc.all_files,
             host_lib_files,
-        ] + [t[DefaultInfo].files for t in ctx.attr.extra_tools],
+        ] + ([rust_info.all_files] if rust_info != None else []) + [t[DefaultInfo].files for t in ctx.attr.extra_tools],
     )
 
     run_kwargs = dict(
@@ -311,6 +325,7 @@ kernel_gen_action = rule(
         "@rules_bison//bison:toolchain_type",
         "@rules_python//python:toolchain_type",
         config_common.toolchain_type("//linux/toolchains:binutils_toolchain_type", mandatory = False),
+        config_common.toolchain_type("//linux/toolchains:rust_toolchain_type", mandatory = False),
     ],
     exec_groups = LINUX_HOST_EXEC_GROUPS,
     fragments = ["cpp"],

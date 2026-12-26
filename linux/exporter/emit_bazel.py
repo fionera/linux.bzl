@@ -247,6 +247,7 @@ def emit_unified_package(
         'load("@rules_linux//linux/private:kconfig.bzl", "kernel_kconfig")',
         'load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")',
         'load("@rules_linux//linux/private:packaging.bzl", "linux_uapi_headers")',
+        'load("@rules_linux//linux/private:rust_crate.bzl", "kernel_rust_crate")',
         'load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")',
         'load("@rules_linux//linux/private:symver.bzl", "kernel_symver")',
         'load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")',
@@ -397,6 +398,44 @@ def emit_unified_package(
                 b_lines.append(")")
             b_lines.append("")
 
+        elif kind == "rust_crate":
+            has_ot = any(irs[c]["nodes"].get(tgt, {}).get("objtool_args") is not None for c in present_cfgs)
+            rc_tname = (tname + "__raw") if has_ot else tname
+            rc_out = (tgt[:-2] + ".raw.o") if has_ot else tgt
+            rflags_exprs = {c: _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in irs[c]["nodes"].get(tgt, sample)["rustc_flags"]], "    ") for c in cfg_names}
+            rsrc_exprs = {c: f'"{src_label(irs[c]["nodes"].get(tgt, sample)["src_rel"]) if irs[c]["nodes"].get(tgt, sample)["src_tree"] == "src" else obj_dep_label(irs[c]["nodes"].get(tgt, sample)["src_rel"])}"' for c in cfg_names}
+            rsrcs_exprs = {c: _format_list([src_label(x) for x in irs[c]["nodes"].get(tgt, sample)["src_deps"]], "    ") for c in cfg_names}
+            rgen_exprs = {c: _format_list([obj_dep_label(x) for x in irs[c]["nodes"].get(tgt, sample)["gen_deps"]], "    ") for c in cfg_names}
+            rcrate_exprs = {c: _format_list([obj_dep_label(x) for x in irs[c]["nodes"].get(tgt, sample)["crate_deps"]], "    ") for c in cfg_names}
+            b_lines.append("kernel_rust_crate(")
+            b_lines.append(f'    name = "{rc_tname}",')
+            cd_s = _emit_select_expr(rcrate_exprs, cfg_metas, single_cfg)
+            if cd_s != "[]":
+                b_lines.append(f'    crate_deps = {cd_s},')
+            gd_s = _emit_select_expr(rgen_exprs, cfg_metas, single_cfg)
+            if gd_s != "[]":
+                b_lines.append(f'    gen_deps = {gd_s},')
+            b_lines.append(f'    out_rel = "{rc_out}",')
+            if sample.get("rmeta_rel"):
+                b_lines.append(f'    rmeta_rel = "{sample["rmeta_rel"]}",')
+            b_lines.append(f'    rustc_flags = {_emit_select_expr(rflags_exprs, cfg_metas, single_cfg)},')
+            b_lines.append(f'    src = {_emit_select_expr(rsrc_exprs, cfg_metas, single_cfg)},')
+            rs_s = _emit_select_expr(rsrcs_exprs, cfg_metas, single_cfg)
+            if rs_s != "[]":
+                b_lines.append(f'    srcs = {rs_s},')
+            b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+            b_lines.append(")")
+            if has_ot:
+                ot_exprs = {c: _format_list(irs[c]["nodes"].get(tgt, sample).get("objtool_args") or [], "    ") for c in cfg_names}
+                b_lines.append("kernel_objtool(")
+                b_lines.append(f'    name = "{tname}",')
+                b_lines.append(f'    objtool = ":{sanitize_target_name("tools/objtool/objtool")}",')
+                b_lines.append(f'    objtool_args = {_emit_select_expr(ot_exprs, cfg_metas, single_cfg)},')
+                b_lines.append(f'    out_rel = "{tgt}",')
+                b_lines.append(f'    raw_obj = ":{rc_tname}",')
+                b_lines.append(")")
+            b_lines.append("")
+
         elif kind == "archive":
             mem_exprs: Dict[str, str] = {}
             for c in cfg_names:
@@ -513,6 +552,16 @@ def emit_unified_package(
         b_lines.append(f'    sign_file = "{obj_dep_label("scripts/sign-file")}",')
     else:
         b_lines.append(f'    sign_file = "@{source_repo}//:sign_file",')
+    if first_ir["sdk"].get("rust_target_json"):
+        b_lines.append(f'    rust_target_json = "{obj_dep_label(first_ir["sdk"]["rust_target_json"])}",')
+    if first_ir["sdk"].get("rust_rmetas"):
+        b_lines.append(f'    rust_rmetas = {_format_list([obj_dep_label(x) for x in first_ir["sdk"]["rust_rmetas"]], "    ")},')
+    if first_ir["sdk"].get("rust_proc_macros"):
+        b_lines.append(f'    rust_proc_macros = {_format_list([obj_dep_label(x) for x in first_ir["sdk"]["rust_proc_macros"]], "    ")},')
+    if first_ir["sdk"].get("rust_generated_rs"):
+        b_lines.append(f'    rust_generated_rs = {_format_list([obj_dep_label(x) for x in first_ir["sdk"]["rust_generated_rs"]], "    ")},')
+    if first_ir["sdk"].get("rust_module_flags"):
+        b_lines.append(f'    rust_module_flags = {_format_list([x.replace("\\", "\\\\").replace(chr(34), "\\" + chr(34)) for x in first_ir["sdk"]["rust_module_flags"]], "    ")},')
     b_lines.append(f'    source_files = ["@{source_repo}//:source"],')
     b_lines.append(f'    source_headers = ["@{source_repo}//:headers"],')
     b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')

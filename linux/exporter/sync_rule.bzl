@@ -123,6 +123,8 @@ def _linux_kernel_sync_impl(ctx):
     m4_tc = eg_tcs["@rules_m4//m4:toolchain_type"].m4_toolchain
     flex_tc = eg_tcs["@rules_flex//flex:toolchain_type"].flex_toolchain
     bison_tc = eg_tcs["@rules_bison//bison:toolchain_type"].bison_toolchain
+    rust_tc = eg_tcs["//linux/toolchains:rust_toolchain_type"]
+    rust_info = rust_tc.rust_info if rust_tc != None else None
     py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
 
     exec_cc = ctx.attr._linux_exec_cc[ExecCcInfo].cc
@@ -176,6 +178,11 @@ def _linux_kernel_sync_impl(ctx):
         "openssl": host_tools.openssl.short_path,
         "perl": host_tools.perl.short_path,
         "perl_root": host_tools.perl_root_rf,
+        "rustc": rust_info.rustc.short_path if rust_info != None else "",
+        "bindgen": rust_info.bindgen.short_path if rust_info != None else "",
+        "libclang": rust_info.libclang.short_path if (rust_info != None and rust_info.libclang != None) else "",
+        "rust_lib_src": rust_info.rust_lib_src_rf if rust_info != None else "",
+        "proc_macro_ext": rust_info.proc_macro_ext if rust_info != None else "so",
         "make": make_info.make.short_path,
         "m4": m4_tc.m4_tool.executable.short_path,
         "flex": flex_tc.flex_tool.executable.short_path,
@@ -274,7 +281,7 @@ def _linux_kernel_sync_impl(ctx):
                 dw_f,
                 z_f,
                 cr_f,
-            ] + spec_rf_sets,
+            ] + ([rust_info.all_files] if rust_info != None else []) + spec_rf_sets,
         ),
     )
 

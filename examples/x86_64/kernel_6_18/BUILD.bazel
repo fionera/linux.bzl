@@ -4,7 +4,10 @@ load("@rules_linux//linux/private:cc_object.bzl", "kernel_cc_object")
 load("@rules_linux//linux/private:gen_action.bzl", "kernel_gen_action")
 load("@rules_linux//linux/private:kconfig.bzl", "kernel_kconfig")
 load("@rules_linux//linux/private:objtool.bzl", "kernel_objtool")
+load("@rules_linux//linux/private:packaging.bzl", "linux_uapi_headers")
+load("@rules_linux//linux/private:rust_crate.bzl", "kernel_rust_crate")
 load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")
+load("@rules_linux//linux/private:symver.bzl", "kernel_symver")
 load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")
 
 package(default_visibility = ["//visibility:public"])
@@ -28,8 +31,8 @@ kernel_kconfig(
     arch = "x86_64",
     base_config = "allnoconfig",
     expected_config_sha256 = select({
-        ":_cfg_clang_base": "912efeaebb5b8f2b1b2170de5bad42ccc116689c6154a198a438db0adfb8f917",
-        ":_cfg_gcc_base": "8f8679e04d608762e1f6dab40a69d52134bcff1707b0640dd1a2e5ad3484fd08",
+        ":_cfg_clang_base": "5da9a39ae44e00ed40adc9d12183f9d7ef1e422d3d682dde1608b2a42374d742",
+        ":_cfg_gcc_base": "acc8983036691506c1eea62e262f250bb4800bb1b89fb6d3ba465ff54c44524c",
     }),
     fragments = [
         "@@//examples/x86_64:base.fragment",
@@ -419,7 +422,7 @@ kernel_objtool(
 kernel_gen_action(
     name = "t__Module.symvers",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "./scripts/mod/modpost -M     -E     -o Module.symvers -n -T modules.order vmlinux.o",
     ],
     deps = [
@@ -171616,7 +171619,7 @@ kernel_gen_action(
 kernel_gen_action(
     name = "t__scripts__mod__modpost",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "{{HOSTCC}}   -o scripts/mod/modpost scripts/mod/modpost.o scripts/mod/file2alias.o scripts/mod/sumversion.o scripts/mod/symsearch.o",
     ],
     deps = [
@@ -171655,7 +171658,7 @@ kernel_gen_action(
 kernel_gen_action(
     name = "t__scripts__mod__modpost.o",
     cmds = [
-        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done",
+        "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do   [ -f \"$mf\" ] || continue;   for of in $(cat \"$mf\"); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\";   done; done; if [ -f .vmlinux.objs ]; then   for of in $(cat .vmlinux.objs); do     d=$(dirname \"$of\"); b=$(basename \"$of\");     [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; };   done; fi",
         "{{HOSTCC}} -Wp,-MMD,scripts/mod/.modpost.o.d -Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu11   -I {{SRCTREE}}/scripts/include   -I scripts/mod -c -o scripts/mod/modpost.o {{SRCTREE}}/scripts/mod/modpost.c",
     ],
     deps = [
@@ -174235,6 +174238,7 @@ kernel_sdk(
         "-D__KBUILD_MODNAME=kmod_.module_common.o",
     ],
     }),
+    module_common_o = ":t__.module-common.o",
     module_ld_flags = select({
         ":_cfg_clang_base": [
         "-m",
@@ -174269,6 +174273,12 @@ kernel_sdk(
     modules_builtin_modinfo = ":t__modules.builtin.modinfo",
     modules_order = ":t__modules.order",
     objtool = ":t__tools__objtool__objtool",
+    modpost_flags = [
+        "-M",
+        "-E",
+    ],
+    sign_file = "@linux_6_18//:sign_file",
+    source_files = ["@linux_6_18//:source"],
     source_headers = ["@linux_6_18//:headers"],
     srcarch = "x86",
     srctree_anchor = "@linux_6_18//:Makefile",
@@ -174291,3 +174301,11 @@ alias(name = "modules_order", actual = ":t__modules.order")
 alias(name = "modules_builtin", actual = ":t__modules.builtin")
 alias(name = "modules_builtin_modinfo", actual = ":t__modules.builtin.modinfo")
 alias(name = "configfs_ko", actual = ":t__fs__configfs__configfs.ko")
+filegroup(name = "dtbs", srcs = [])
+linux_uapi_headers(
+    name = "uapi_headers",
+    arch = "x86_64",
+    srcarch = "x86",
+    srctree_anchor = "@linux_6_18//:Makefile",
+    uapi_files = ["@linux_6_18//:uapi_files"],
+)
