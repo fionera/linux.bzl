@@ -336,6 +336,7 @@ LinuxQemuToolchainInfo = provider(
     fields = {
         "qemu_system": "File: qemu-system-<arch> executable.",
         "arch": "str: target architecture ('x86_64', 'arm64', 'arm', 'riscv64').",
+        "data_anchor": "File or None: BIOS/firmware data anchor file for QEMU -L <dir>.",
         "extra_args": "list[str]: default extra QEMU flags.",
         "all_files": "depset[File]: QEMU binary, BIOS/firmware, and runfiles.",
     },
@@ -343,7 +344,7 @@ LinuxQemuToolchainInfo = provider(
 
 def _linux_qemu_toolchain_impl(ctx):
     all_files = depset(
-        direct = [ctx.executable.qemu_system],
+        direct = [ctx.executable.qemu_system] + ([ctx.file.data_anchor] if ctx.file.data_anchor != None else []),
         transitive = [
             ctx.attr.qemu_system[DefaultInfo].default_runfiles.files,
         ] + [t[DefaultInfo].files for t in ctx.attr.data],
@@ -351,6 +352,7 @@ def _linux_qemu_toolchain_impl(ctx):
     info = LinuxQemuToolchainInfo(
         qemu_system = ctx.executable.qemu_system,
         arch = ctx.attr.arch,
+        data_anchor = ctx.file.data_anchor,
         extra_args = list(ctx.attr.extra_args),
         all_files = all_files,
     )
@@ -362,6 +364,7 @@ linux_qemu_toolchain = rule(
         "qemu_system": attr.label(executable = True, cfg = "exec", mandatory = True),
         "arch": attr.string(default = "x86_64"),
         "extra_args": attr.string_list(default = []),
+        "data_anchor": attr.label(allow_single_file = True, cfg = "exec"),
         "data": attr.label_list(allow_files = True, cfg = "exec", default = []),
     },
     doc = "Registers a QEMU system emulator toolchain for zero-shell linux_boot_test.",

@@ -25,9 +25,17 @@ _RESERVED_MAKE_VARS = {
     "KBUILD_OUTPUT": True,
 }
 
-_SOURCE_REPO_BUILD = """load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
-load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_linux//linux/repos:kconfig_gen.bzl", "linux_bison", "linux_bpf_helper_defs", "linux_flex")
+
+_L_RULES_CC_BIN = str(Label("@rules_cc//cc:cc_binary.bzl"))
+_L_RULES_CC_LIB = str(Label("@rules_cc//cc:cc_library.bzl"))
+_L_KCONFIG_GEN = str(Label("//linux/repos:kconfig_gen.bzl"))
+_L_OPENSSL_CRYPTO = str(Label("@openssl//:crypto"))
+_L_ELFUTILS_ELF = str(Label("@elfutils//:elf"))
+_L_ZLIB = str(Label("@zlib//:zlib"))
+
+_SOURCE_REPO_BUILD = """load("{RULES_CC_BIN}", "cc_binary")
+load("{RULES_CC_LIB}", "cc_library")
+load("{KCONFIG_GEN}", "linux_bison", "linux_bpf_helper_defs", "linux_flex")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -199,7 +207,7 @@ cc_binary(
         "-Wno-unused-parameter",
         "-Wno-deprecated-declarations",
     ],
-    deps = ["@openssl//:crypto"],
+    deps = ["{OPENSSL_CRYPTO}"],
 )
 
 cc_binary(
@@ -276,8 +284,8 @@ cc_library(
     deps = [
         ":libbpf_hdrs",
         ":tools_uapi_hdrs",
-        "@elfutils//:elf",
-        "@zlib//:zlib",
+        "{ELFUTILS_ELF}",
+        "{ZLIB}",
     ],
 )
 
@@ -317,9 +325,9 @@ cc_binary(
         ":libbpf",
         ":libbpf_hdrs",
         ":tools_uapi_hdrs",
-        "@elfutils//:elf",
-        "@openssl//:crypto",
-        "@zlib//:zlib",
+        "{ELFUTILS_ELF}",
+        "{OPENSSL_CRYPTO}",
+        "{ZLIB}",
     ],
 )
 """
@@ -487,7 +495,17 @@ def _linux_source_repository_impl(repository_ctx):
         '#define PACKAGE "bpftool"\n#define BPFTOOL_VERSION "7.5.0"\n',
         executable = False,
     )
-    repository_ctx.file("BUILD.bazel", _SOURCE_REPO_BUILD)
+    repository_ctx.file(
+        "BUILD.bazel",
+        _SOURCE_REPO_BUILD.format(
+            RULES_CC_BIN = _L_RULES_CC_BIN,
+            RULES_CC_LIB = _L_RULES_CC_LIB,
+            KCONFIG_GEN = _L_KCONFIG_GEN,
+            OPENSSL_CRYPTO = _L_OPENSSL_CRYPTO,
+            ELFUTILS_ELF = _L_ELFUTILS_ELF,
+            ZLIB = _L_ZLIB,
+        ),
+    )
 
 linux_source_repository = repository_rule(
     implementation = _linux_source_repository_impl,

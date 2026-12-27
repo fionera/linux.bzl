@@ -1,0 +1,65 @@
+name: CI (Strict Zero-Shell PATH=/none)
+
+on:
+  push:
+    branches: [main, "langdock/**"]
+  pull_request:
+
+jobs:
+  linux-zero-shell:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazelisk
+        run: |
+          curl -sSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /usr/local/bin/bazel
+          chmod +x /usr/local/bin/bazel
+
+      - name: Unit, Runner & Binary Artifact Tests (PATH=/none BAZEL_SH=/none)
+        run: |
+          mkdir -p /tmp/rl_ci_home
+          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build --config=clang \
+            //tests:exporter_test //tests:runner_test //tests:artifact_verify_test //examples/phase5:boot_test_6_12
+          env -i PATH=/none BAZEL_SH=/none bazel-bin/tests/exporter_test
+          (cd bazel-bin/tests/runner_test.runfiles/_main && env -i PATH=/none BAZEL_SH=/none ./tests/runner_test)
+          env -i PATH=/none BAZEL_SH=/none bazel-bin/examples/phase5/boot_test_6_12
+          (cd bazel-bin/tests/artifact_verify_test.runfiles/_main && env -i PATH=/none BAZEL_SH=/none ./tests/artifact_verify_test \
+            --bzimage examples/x86_64/kernel_6_12/obj/arch/x86/boot/bzImage \
+            --vmlinux-btf examples/phase3/kernel_6_12/obj/vmlinux \
+            --signed-ko examples/phase3/ext_mod_a_6_12_signed/ext_mod_a.ko \
+            --initramfs examples/x86_64/packaging/initramfs_6_12_raw.cpio \
+            --modules-tree examples/phase3/modules_tree_p3_6_12)
+
+      - name: Wave 1 (UAPI CcInfo, DDK, eBPF CO-RE, compile_commands, Gateways) & Multi-Arch Matrix
+        run: |
+          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build //examples/wave1:all
+          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build --config=arm_clang //examples/arm/kernel_6_12:zImage //examples/arm/kernel_6_12:dtbs
+          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build --config=riscv64_clang //examples/riscv64/kernel_6_12:Image //examples/riscv64/kernel_6_12:dtbs
+
+      - name: Strict Zero-Shell aquery Audit & Input-Fanout Report
+        run: |
+          EXECROOT="$(env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel info execution_root)"
+          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel aquery --config=clang --output=jsonproto \
+            'deps(//examples/x86_64/packaging:all + //examples/phase3:modules_tree_p3_6_12 + //examples/wave1:all)' \
+            | python3 tools/input_report.py --execroot "$EXECROOT" --fail-on-shell --json-out input_report.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: input-report
+          path: input_report.json
+
+  consumer-e2e-qemu:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazelisk
+        run: |
+          curl -sSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /usr/local/bin/bazel
+          chmod +x /usr/local/bin/bazel
+      - name: Build & Boot Real Linux 6.12 Kernel + insmod in Hermetic QEMU TCG
+        working-directory: e2e
+        run: |
+          mkdir -p /tmp/rl_e2e_home
+          env -i HOME=/tmp/rl_e2e_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build //:qemu_x86_64_boot_insmod_test
+          env -i PATH=/none BAZEL_SH=/none bazel-bin/qemu_x86_64_boot_insmod_test

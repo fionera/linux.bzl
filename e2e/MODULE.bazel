@@ -1,0 +1,35 @@
+module(
+    name = "rules_linux_consumer_e2e",
+    version = "0.0.0",
+)
+
+# Standalone consumer module verifying Bzlmod repo-mapping hygiene:
+# - Renames llvm -> @hermetic_llvm (no @llvm or @@// leaks!)
+# - Does NOT bazel_dep on openssl, elfutils, zlib, gawk, kmod, pahole, etc.
+bazel_dep(name = "rules_linux", version = "0.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.31")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "llvm", version = "0.8.28", repo_name = "hermetic_llvm")
+bazel_dep(name = "rules_qemu", version = "0.3.0")
+
+local_path_override(
+    module_name = "rules_linux",
+    path = "..",
+)
+
+register_toolchains("@hermetic_llvm//toolchain:all")
+
+qemu = use_extension("@rules_qemu//qemu/extension:qemu.bzl", "qemu")
+qemu.system_toolchain(
+    system_target = "x86_64-softmmu",
+    target_settings = ["//:qemu_system_x86_64"],
+)
+use_repo(qemu, "qemu_system_toolchains", "qemu_user_toolchains")
+register_toolchains("@qemu_system_toolchains//:all")
+
+linux_source_repository = use_repo_rule("@rules_linux//:linux.bzl", "linux_source_repository")
+
+linux_source_repository(
+    name = "consumer_linux_6_12",
+    version = "6.12.123",
+)

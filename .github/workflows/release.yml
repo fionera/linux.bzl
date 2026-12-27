@@ -1,0 +1,23 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create Release Archive
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          git archive --format=tar.gz --prefix="rules_linux-${TAG#v}/" HEAD -o "rules_linux-${TAG}.tar.gz"
+          sha256sum "rules_linux-${TAG}.tar.gz" > "rules_linux-${TAG}.tar.gz.sha256"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            rules_linux-*.tar.gz
+            rules_linux-*.tar.gz.sha256

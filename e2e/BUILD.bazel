@@ -1,0 +1,119 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load(
+    "@rules_linux//:linux.bzl",
+    "linux_cc_module",
+    "linux_initramfs",
+    "linux_kernel_sync",
+    "linux_modules_install",
+)
+load(":rules_qemu_bridge.bzl", "musl_binary", "qemu_target_flag", "rules_qemu_boot_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["qemu_x86_64.fragment"])
+
+qemu_target_flag(
+    name = "qemu_system_target",
+    build_setting_default = "x86_64",
+)
+
+config_setting(
+    name = "qemu_system_x86_64",
+    flag_values = {":qemu_system_target": "x86_64"},
+)
+
+# Static musl-linked C99 PID 1 /init (zero Go, zero shell, calls finit_module syscall directly!)
+platform(
+    name = "linux_x86_64_musl",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+        "@hermetic_llvm//constraints/libc:musl",
+    ],
+)
+
+cc_binary(
+    name = "init_bin",
+    srcs = ["init.c"],
+    copts = ["-O2", "-Wall", "-Wextra"],
+    linkopts = ["-static"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+musl_binary(
+    name = "init_musl",
+    bin = ":init_bin",
+    platform = ":linux_x86_64_musl",
+)
+
+linux_kernel_sync(
+    name = "sync_6_12",
+    configs = {
+        "x86_64_clang": {
+            "platform": "@rules_linux//platforms:linux_x86_64_clang",
+            "base_config": "allnoconfig",
+            "fragments": ["//:qemu_x86_64.fragment"],
+            "targets": ["vmlinux", "modules", "bzImage"],
+            "variant": "base",
+        },
+    },
+    kernel_version = "6.12.123",
+    out_package = "kernel_6_12",
+    source_repo = "consumer_linux_6_12",
+)
+
+linux_cc_module(
+    name = "e2e_mod_a",
+    hdrs = ["e2e_mod_a.h"],
+    kernel = "//kernel_6_12:kernel",
+    modname = "e2e_mod_a",
+    srcs = ["e2e_mod_a.c"],
+)
+
+linux_cc_module(
+    name = "e2e_mod_b",
+    kernel = "//kernel_6_12:kernel",
+    modname = "e2e_mod_b",
+    srcs = ["e2e_mod_b.c"],
+    deps = [":e2e_mod_a"],
+)
+
+linux_modules_install(
+    name = "modules_tree",
+    compress = "none",
+    extra_modules = [
+        ":e2e_mod_a",
+        ":e2e_mod_b",
+    ],
+    kernel = "//kernel_6_12:kernel",
+)
+
+linux_initramfs(
+    name = "boot_initramfs",
+    character_devices = {
+        "/dev/console": "5:1",
+        "/dev/null": "1:3",
+    },
+    compression = "gzip",
+    directories = [
+        "/dev",
+        "/proc",
+        "/sys",
+    ],
+    executables = {"/init": ":init_musl"},
+    modules = ":modules_tree",
+)
+
+rules_qemu_boot_test(
+    name = "qemu_x86_64_boot_insmod_test",
+    expect_patterns = [
+        "Linux version 6.12.123",
+        "e2e_mod_a: init ok",
+        "e2e_mod_b: 6 * 7 = 42",
+        "RULES_LINUX_QEMU_INSMOD_OK",
+    ],
+    initramfs = ":boot_initramfs",
+    kernel = "//kernel_6_12:kernel",
+    system_target = "x86_64",
+    timeout_seconds = 60,
+)

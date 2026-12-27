@@ -360,6 +360,45 @@ static void test_exec_runner_fragment_verification(const char *exec_runner, cons
     printf("PASS: test_exec_runner_fragment_verification\n");
 }
 
+
+static void test_kunit_ktap_and_oops_detection(
+    const char *boot_runner, const char *bash_bin, const char *tmpdir) {
+    char ok_q[PATH_MAX], fail_q[PATH_MAX], oops_q[PATH_MAX], xml_out[PATH_MAX];
+    snprintf(ok_q, sizeof(ok_q), "%s/kunit_ok.sh", tmpdir);
+    snprintf(fail_q, sizeof(fail_q), "%s/kunit_fail.sh", tmpdir);
+    snprintf(oops_q, sizeof(oops_q), "%s/kunit_oops.sh", tmpdir);
+    snprintf(xml_out, sizeof(xml_out), "%s/kunit_junit.xml", tmpdir);
+
+    FILE *f = fopen(ok_q, "wb"); assert(f);
+    fprintf(f, "#!%s\necho 'KTAP version 1'\necho '[    0.421000] ok 1 math_add_test'\necho '[    0.422000] ok 2 optional_test # SKIP disabled'\n", bash_bin);
+    fclose(f); chmod(ok_q, 0755);
+
+    char *ok_argv[] = {
+        (char *)boot_runner, "--qemu", ok_q, "--timeout", "5",
+        "--ktap", "--fail-on-oops", "--junit-xml", xml_out, NULL,
+    };
+    assert(run_cmd(ok_argv) == 0);
+    size_t xlen = 0;
+    char *xtxt = read_all(xml_out, &xlen);
+    assert(strstr(xtxt, "tests=\"2\" failures=\"0\" skipped=\"1\"") != NULL);
+    assert(strstr(xtxt, "math_add_test") != NULL);
+    assert(strstr(xtxt, "<skipped/>") != NULL);
+    free(xtxt);
+
+    f = fopen(fail_q, "wb"); assert(f);
+    fprintf(f, "#!%s\necho 'ok 1 good'\necho 'not ok 2 broken_case'\n", bash_bin);
+    fclose(f); chmod(fail_q, 0755);
+    char *fail_argv[] = { (char *)boot_runner, "--qemu", fail_q, "--timeout", "5", "--ktap", NULL };
+    assert(run_cmd(fail_argv) != 0);
+
+    f = fopen(oops_q, "wb"); assert(f);
+    fprintf(f, "#!%s\necho 'ok 1 passed_before_crash'\necho 'KASAN: slab-out-of-bounds in test_fn'\n", bash_bin);
+    fclose(f); chmod(oops_q, 0755);
+    char *oops_argv[] = { (char *)boot_runner, "--qemu", oops_q, "--timeout", "5", "--ktap", "--fail-on-oops", NULL };
+    assert(run_cmd(oops_argv) != 0);
+    printf("PASS: test_kunit_ktap_and_oops_detection\n");
+}
+
 int main(void) {
     char tmpdir[] = "/tmp/rl_runner_test_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
@@ -391,6 +430,7 @@ int main(void) {
     snprintf(abs_bash, sizeof(abs_bash), "%s/%s", cwd, bash_bin);
     test_kconfig_splitter_and_fixdep_pruning(kconfig_splitter, cc_runner, abs_bash, tmpdir);
     test_qemu_boot_runner_markers_and_timeout(qemu_boot_runner, abs_bash, tmpdir);
+    test_kunit_ktap_and_oops_detection(qemu_boot_runner, abs_bash, tmpdir);
     printf("ALL RUNNER TESTS PASSED!\n");
     return 0;
 }

@@ -13,6 +13,7 @@ load(
     _kernel_sdk = "kernel_sdk",
     _kernel_symver = "kernel_symver",
     _linux_boot_test = "linux_boot_test",
+    _linux_kunit_test = "linux_kunit_test",
     _linux_bpf_object = "linux_bpf_object",
     _linux_bpf_skeleton = "linux_bpf_skeleton",
     _linux_cc_headers = "linux_cc_headers",
@@ -60,6 +61,7 @@ linux_kernel_sync = _linux_kernel_sync
 linux_kernel_gateway = _linux_kernel_gateway
 linux_dynamic_kernel = _linux_dynamic_kernel
 linux_boot_test = _linux_boot_test
+linux_kunit_test = _linux_kunit_test
 linux_cc_headers = _linux_cc_headers
 linux_cc_library = _linux_cc_library
 linux_cc_module = _linux_cc_module

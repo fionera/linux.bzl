@@ -2,7 +2,7 @@
 
 load("//linux/exporter:sync_rule.bzl", _linux_kernel_sync = "linux_kernel_sync")
 load("//linux/private:archive.bzl", _kernel_archive = "kernel_archive")
-load("//linux/private:boot_test.bzl", _linux_boot_test = "linux_boot_test")
+load("//linux/private:boot_test.bzl", _linux_boot_test = "linux_boot_test", _linux_kunit_test = "linux_kunit_test")
 load("//linux/private:cc_object.bzl", _kernel_cc_object = "kernel_cc_object")
 load("//linux/private:compile_commands.bzl", _linux_compile_commands = "linux_compile_commands")
 load(
@@ -61,6 +61,7 @@ linux_kernel_sync = _linux_kernel_sync
 linux_kernel_gateway = _linux_kernel_gateway
 linux_dynamic_kernel = _linux_dynamic_kernel
 linux_boot_test = _linux_boot_test
+linux_kunit_test = _linux_kunit_test
 linux_cc_headers = _linux_cc_headers
 linux_cc_library = _linux_cc_library
 linux_cc_module = _linux_cc_module

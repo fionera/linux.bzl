@@ -1,0 +1,18 @@
+bcr_test_module:
+  module_path: "e2e"
+  matrix:
+    platform: ["ubuntu2404"]
+    bazel: ["9.4.0"]
+  tasks:
+    verify_targets:
+      name: "Verify consumer Bzlmod kernel & module build"
+      platform: ${{ platform }}
+      bazel: ${{ bazel }}
+      build_flags:
+        - "--incompatible_strict_action_env"
+        - "--shell_executable=/none"
+        - "--action_env=PATH=/none"
+        - "--host_action_env=PATH=/none"
+      build_targets:
+        - "//:boot_initramfs"
+        - "//:qemu_x86_64_boot_insmod_test"

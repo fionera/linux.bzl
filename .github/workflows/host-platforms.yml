@@ -1,0 +1,32 @@
+name: Host Platforms (macOS arm64 + Linux RBE Routing)
+
+on:
+  push:
+    branches: [main, "langdock/**"]
+  pull_request:
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazelisk
+        run: |
+          curl -sSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-darwin-arm64 -o /usr/local/bin/bazel
+          chmod +x /usr/local/bin/bazel
+      - name: Verify APFS Case-Safe Fetch, tools/Build Relocation & Linux RBE exec_groups Routing
+        run: |
+          mkdir -p /tmp/rl_mac_home
+          env -i HOME=/tmp/rl_mac_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel aquery \
+            --host_platform=//platforms:host_macos_arm64 \
+            --extra_execution_platforms=//platforms:host_macos_arm64,//platforms:exec_linux_rbe \
+            --platforms=//platforms:linux_x86_64_clang \
+            --output=jsonproto \
+            'deps(//examples/x86_64/packaging:all + //examples/phase3:modules_tree_p3_6_12)' \
+            | python3 tools/input_report.py --fail-on-shell
+      - name: Build Native macOS Host Actions (UAPI Headers & Initramfs Builder)
+        run: |
+          env -i HOME=/tmp/rl_mac_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build \
+            --host_platform=//platforms:host_macos_arm64 \
+            --platforms=//platforms:linux_x86_64_clang \
+            //linux/tools:kbuild_cc_runner //linux/tools:kconfig_splitter //linux/tools:initramfs_builder
