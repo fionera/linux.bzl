@@ -890,16 +890,19 @@ def emit_unified_package(
     b_lines.append('    kconfig = ":_kconfig",')
     b_lines.append(f'    kernel_release = "{obj_dep_label("include/config/kernel.release")}",')
     b_lines.append(f'    kernel_version = "{first_meta["kernel_version"]}",')
-    b_lines.append(f'    modpost = "{obj_dep_label("scripts/mod/modpost")}",')
+    if "scripts/mod/modpost" in all_targets:
+        b_lines.append(f'    modpost = "{obj_dep_label("scripts/mod/modpost")}",')
     b_lines.append(f'    module_a_flags = {_emit_select_expr(mod_a_exprs, cfg_metas, single_cfg)},')
     b_lines.append(f'    module_c_flags = {_emit_select_expr(mod_c_exprs, cfg_metas, single_cfg)},')
     mc_rel = first_ir["sdk"].get("module_common_o_rel", "")
     if mc_rel:
         b_lines.append(f'    module_common_o = "{obj_dep_label(mc_rel)}",')
     b_lines.append(f'    module_ld_flags = {_emit_select_expr(mod_ld_exprs, cfg_metas, single_cfg)},')
-    b_lines.append(f'    module_lds = "{obj_dep_label("scripts/module.lds")}",')
+    if "scripts/module.lds" in all_targets:
+        b_lines.append(f'    module_lds = "{obj_dep_label("scripts/module.lds")}",')
     b_lines.append(f'    module_objtool_flags = {_emit_select_expr(mod_ot_exprs, cfg_metas, single_cfg)},')
-    b_lines.append(f'    module_symvers = "{obj_dep_label("Module.symvers")}",')
+    if "Module.symvers" in all_targets:
+        b_lines.append(f'    module_symvers = "{obj_dep_label("Module.symvers")}",')
     b_lines.append(f'    modules = {_emit_select_expr(ko_exprs, cfg_metas, single_cfg)},')
     if "modules.builtin" in all_targets:
         b_lines.append(f'    modules_builtin = "{obj_dep_label("modules.builtin")}",')
@@ -956,7 +959,8 @@ def emit_unified_package(
     b_lines.append(f'alias(name = "config", actual = ":_kconfig_config")')
     b_lines.append(f'alias(name = "system_map", actual = "{obj_dep_label("System.map")}")')
     b_lines.append(f'alias(name = "kernel_release", actual = "{obj_dep_label("include/config/kernel.release")}")')
-    b_lines.append(f'alias(name = "module_symvers", actual = "{obj_dep_label("Module.symvers")}")')
+    if "Module.symvers" in all_targets:
+        b_lines.append(f'alias(name = "module_symvers", actual = "{obj_dep_label("Module.symvers")}")')
     b_lines.append(f'filegroup(name = "modules", srcs = {_emit_select_expr(ko_exprs, cfg_metas, single_cfg)})')
     if "modules.order" in all_targets:
         b_lines.append(f'alias(name = "modules_order", actual = "{obj_dep_label("modules.order")}")')
@@ -1984,16 +1988,19 @@ def emit_split_packages(
     r_lines.append('    kconfig = "//obj:_kconfig",')
     r_lines.append(f'    kernel_release = "{obj_dep_label("include/config/kernel.release", None)}",')
     r_lines.append(f'    kernel_version = "{first_meta["kernel_version"]}",')
-    r_lines.append(f'    modpost = "{obj_dep_label("scripts/mod/modpost", None)}",')
+    if "scripts/mod/modpost" in all_targets:
+        r_lines.append(f'    modpost = "{obj_dep_label("scripts/mod/modpost", None)}",')
     r_lines.append(f'    module_a_flags = {_emit_select_expr(mod_a_exprs, cfg_metas, single_cfg)},')
     r_lines.append(f'    module_c_flags = {_emit_select_expr(mod_c_exprs, cfg_metas, single_cfg)},')
     mc_rel = first_ir["sdk"].get("module_common_o_rel", "")
     if mc_rel:
         r_lines.append(f'    module_common_o = "{obj_dep_label(mc_rel, None)}",')
     r_lines.append(f'    module_ld_flags = {_emit_select_expr(mod_ld_exprs, cfg_metas, single_cfg)},')
-    r_lines.append(f'    module_lds = "{obj_dep_label("scripts/module.lds", None)}",')
+    if "scripts/module.lds" in all_targets:
+        r_lines.append(f'    module_lds = "{obj_dep_label("scripts/module.lds", None)}",')
     r_lines.append(f'    module_objtool_flags = {_emit_select_expr(mod_ot_exprs, cfg_metas, single_cfg)},')
-    r_lines.append(f'    module_symvers = "{obj_dep_label("Module.symvers", None)}",')
+    if "Module.symvers" in all_targets:
+        r_lines.append(f'    module_symvers = "{obj_dep_label("Module.symvers", None)}",')
     r_lines.append(f'    modules = {ko_s},')
     if "modules.builtin" in all_targets:
         r_lines.append(f'    modules_builtin = "{obj_dep_label("modules.builtin", None)}",')
@@ -2050,7 +2057,8 @@ def emit_split_packages(
     r_lines.append('alias(name = "config", actual = "//obj:_kconfig_config")')
     r_lines.append(f'alias(name = "system_map", actual = "{obj_dep_label("System.map", None)}")')
     r_lines.append(f'alias(name = "kernel_release", actual = "{obj_dep_label("include/config/kernel.release", None)}")')
-    r_lines.append(f'alias(name = "module_symvers", actual = "{obj_dep_label("Module.symvers", None)}")')
+    if "Module.symvers" in all_targets:
+        r_lines.append(f'alias(name = "module_symvers", actual = "{obj_dep_label("Module.symvers", None)}")')
     r_lines.append(f'filegroup(name = "modules", srcs = {ko_s})')
     if "modules.order" in all_targets:
         r_lines.append(f'alias(name = "modules_order", actual = "{obj_dep_label("modules.order", None)}")')

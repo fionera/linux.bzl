@@ -206,10 +206,14 @@ static int verify_kconfig_fragments(const char *dot_config, const char **frags, 
                 char *eq = strchr(line, '=');
                 if (!eq) continue;
                 size_t kl = (size_t)(eq - line);
+                while (kl > 0 && (line[kl - 1] == ' ' || line[kl - 1] == '\t')) kl--;
                 if (kl >= sizeof(want_key)) kl = sizeof(want_key) - 1;
                 memcpy(want_key, line, kl); want_key[kl] = '\0';
-                /* Strip trailing inline comment outside quotes if any */
-                snprintf(want_val, sizeof(want_val), "%s", eq + 1);
+                const char *vp = eq + 1;
+                while (*vp == ' ' || *vp == '\t') vp++;
+                snprintf(want_val, sizeof(want_val), "%s", vp);
+                size_t vl = strlen(want_val);
+                while (vl > 0 && (want_val[vl - 1] == ' ' || want_val[vl - 1] == '\t')) want_val[--vl] = '\0';
             } else if (strncmp(line, "# CONFIG_", 9) == 0) {
                 const char *suf = strstr(line + 9, " is not set");
                 if (!suf) continue;

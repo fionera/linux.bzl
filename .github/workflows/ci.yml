@@ -57,9 +57,39 @@ jobs:
         run: |
           curl -sSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /usr/local/bin/bazel
           chmod +x /usr/local/bin/bazel
-      - name: Build & Boot Real Linux 6.12 Kernel + insmod in Hermetic QEMU TCG
+      - name: Build & Boot Linux 6.12 + 6.18 (x86_64 & aarch64) in Hermetic QEMU TCG
         working-directory: e2e
         run: |
           mkdir -p /tmp/rl_e2e_home
-          env -i HOME=/tmp/rl_e2e_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build //:qemu_x86_64_boot_insmod_test
-          env -i PATH=/none BAZEL_SH=/none bazel-bin/qemu_x86_64_boot_insmod_test
+          env -i HOME=/tmp/rl_e2e_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build             //:qemu_x86_64_tests //:qemu_aarch64_tests             //:kernel_outputs_x86_64_build_test //:kernel_outputs_aarch64_build_test
+          for t in             //:qemu_x86_64_boot_insmod_test             //:linux_6_12_x86_64_boot_test //:linux_6_12_x86_64_module_test             //:linux_6_12_aarch64_boot_test //:linux_6_12_aarch64_module_test             //:linux_6_18_x86_64_boot_test //:linux_6_18_x86_64_module_test             //:linux_6_18_aarch64_boot_test //:linux_6_18_aarch64_module_test; do
+            BIN="$(env -i HOME=/tmp/rl_e2e_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel cquery --output=files "$t" 2>/dev/null | grep -E 'bin/[^/]+$' | grep -v '\.manifest$' | head -n 1)"
+            env -i PATH=/none BAZEL_SH=/none "$BIN"
+          done
+
+  sonic-e2e-vendor-overlay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazelisk
+        run: |
+          curl -sSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /usr/local/bin/bazel
+          chmod +x /usr/local/bin/bazel
+      - name: Build Broadcom SONiC sdklt linux_ngbde.ko Overlay (PATH=/none)
+        working-directory: sonic_e2e
+        run: |
+          mkdir -p /tmp/rl_sonic_home
+          env -i HOME=/tmp/rl_sonic_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build //:sonic_linux_ngbde_module_test
+
+  aya-e2e-ebpf-vm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazelisk
+        run: |
+          curl -sSL https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64 -o /usr/local/bin/bazel
+          chmod +x /usr/local/bin/bazel
+      - name: Run Upstream aya-rs/aya eBPF QEMU Integration VM (x86_64 & aarch64)
+        working-directory: aya_e2e
+        run: |
+          bazel test @aya//test/integration-test:vm_x86_64 @aya//test/integration-test:vm_aarch64

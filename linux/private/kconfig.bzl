@@ -85,7 +85,7 @@ def _kernel_kconfig_impl(ctx):
         if base_cfg == "tinyconfig":
             recipe_lines.append('cat "$srctree/kernel/configs/tiny.config" >> .seed.config')
         for fr in frag_rels:
-            recipe_lines.append('cat "' + fr + '" >> .seed.config')
+            recipe_lines.append('sed -E "s/^[[:space:]]*(CONFIG_[A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*/\\1=/" "' + fr + '" >> .seed.config')
         recipe_lines.append('KCONFIG_ALLCONFIG=.seed.config "' + conf_bin_rel + '" ' + conf_flag + ' "$srctree/Kconfig"')
     elif base_cfg == "defconfig" or base_cfg.endswith("_defconfig"):
         if base_cfg == "defconfig":
@@ -99,12 +99,12 @@ def _kernel_kconfig_impl(ctx):
             defcfg_name = base_cfg
         recipe_lines.append('"' + conf_bin_rel + '" --defconfig="$srctree/arch/' + ctx.attr.srcarch + '/configs/' + defcfg_name + '" "$srctree/Kconfig"')
         for fr in frag_rels:
-            recipe_lines.append('cat "' + fr + '" >> .config')
+            recipe_lines.append('sed -E "s/^[[:space:]]*(CONFIG_[A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*/\\1=/" "' + fr + '" >> .config')
         recipe_lines.append('"' + conf_bin_rel + '" --olddefconfig "$srctree/Kconfig"')
     else:
         recipe_lines.append('cp "' + relative_path(objtree_root, ctx.file.base_config_file.path) + '" .config')
         for fr in frag_rels:
-            recipe_lines.append('cat "' + fr + '" >> .config')
+            recipe_lines.append('sed -E "s/^[[:space:]]*(CONFIG_[A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*/\\1=/" "' + fr + '" >> .config')
         recipe_lines.append('"' + conf_bin_rel + '" --olddefconfig "$srctree/Kconfig"')
 
     recipe_lines.extend([

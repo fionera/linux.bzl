@@ -1,5 +1,6 @@
 """Comprehensive unit tests for rules_linux exporter (Phases 1-4)."""
 
+import json
 import os
 import sys
 import tempfile
@@ -608,6 +609,105 @@ class ExporterUnitTests(unittest.TestCase):
         # Local filegroup in //obj/fs/ext4 exposes relocated .mod.c to ext4.mod.o
         self.assertIn('filegroup(name = "t__ext4.mod.c", srcs = ["//obj:t__Module.symvers"], output_group = "_modpost/fs/ext4/ext4.mod.c")', files["obj/fs/ext4/BUILD.bazel"])
         self.assertIn('obj_prefix = "",', files["obj/fs/ext4/BUILD.bazel"])
+
+
+    def test_normalize_kconfig_fragment_spaces_around_eq(self):
+        import trace_kbuild
+        raw = b"""# Comment
+CONFIG_64BIT = y
+  CONFIG_UNWINDER_ORC = n
+CONFIG_MODPROBE_PATH = "/sbin/modprobe"
+CONFIG_PLAIN=m
+# CONFIG_SWAP is not set
+"""
+        got = trace_kbuild._normalize_kconfig_fragment(raw).decode("utf-8")
+        self.assertIn("CONFIG_64BIT=y", got)
+        self.assertIn("CONFIG_UNWINDER_ORC=n", got)
+        self.assertIn('CONFIG_MODPROBE_PATH="/sbin/modprobe"', got)
+        self.assertIn("CONFIG_PLAIN=m", got)
+        self.assertIn("# CONFIG_SWAP is not set", got)
+
+    def test_size_append_dynamic_rewrite_and_6_18_standalone_relocs(self):
+        with tempfile.TemporaryDirectory() as td:
+            srctree = os.path.join(td, "src")
+            objtree = os.path.join(td, "obj")
+            os.makedirs(os.path.join(srctree, "scripts"), exist_ok=True)
+            os.makedirs(os.path.join(objtree, "arch/x86/boot/compressed"), exist_ok=True)
+            os.makedirs(os.path.join(objtree, "include/config"), exist_ok=True)
+            with open(os.path.join(srctree, "Makefile"), "w") as _fh:
+                _fh.write("VERSION = 6\n")
+            with open(os.path.join(srctree, "scripts/link-vmlinux.sh"), "w") as _fh:
+                _fh.write("#!/bin/sh\n")
+            with open(os.path.join(objtree, "include/config/auto.conf"), "w") as _fh:
+                _fh.write("CONFIG_KERNEL_LZ4=y\n")
+            with open(os.path.join(objtree, "vmlinux.unstripped"), "wb") as _fh:
+                _fh.write(b"ELF")
+            with open(os.path.join(objtree, "vmlinux"), "wb") as _fh:
+                _fh.write(b"ELF")
+            with open(os.path.join(objtree, "System.map"), "w") as _fh:
+                _fh.write("0 T _text\n")
+            with open(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.bin"), "wb") as _fh:
+                _fh.write(b"A" * 1248)
+            with open(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs"), "wb") as _fh:
+                _fh.write(b"R" * 16)
+            with open(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.bin.lz4"), "wb") as _fh:
+                _fh.write(b"LZ4")
+            trace_path = os.path.join(td, "trace.jsonl")
+            recs = [
+                {
+                    "target": "vmlinux.unstripped",
+                    "cwd": objtree,
+                    "phony": False,
+                    "deps": [],
+                    "also_make": [],
+                    "lines": [{"cmd": f"bash {srctree}/scripts/link-vmlinux.sh ld '' '' vmlinux.unstripped; true"}],
+                    "env": {},
+                },
+                {
+                    "target": "arch/x86/boot/compressed/vmlinux.relocs",
+                    "cwd": objtree,
+                    "phony": False,
+                    "deps": [{"name": "vmlinux.unstripped", "phony": False}],
+                    "also_make": [],
+                    "lines": [{"cmd": "arch/x86/tools/relocs vmlinux.unstripped > arch/x86/boot/compressed/vmlinux.relocs"}],
+                    "env": {},
+                },
+                {
+                    "target": "arch/x86/boot/compressed/vmlinux.bin.lz4",
+                    "cwd": objtree,
+                    "phony": False,
+                    "deps": [
+                        {"name": "arch/x86/boot/compressed/vmlinux.bin", "phony": False},
+                        {"name": "arch/x86/boot/compressed/vmlinux.relocs", "phony": False},
+                    ],
+                    "also_make": [],
+                    "lines": [{"cmd": r"{ cat arch/x86/boot/compressed/vmlinux.bin arch/x86/boot/compressed/vmlinux.relocs | lz4 -l -9 - -; printf \\340\\004\\000\\000; } > arch/x86/boot/compressed/vmlinux.bin.lz4"}],
+                    "env": {},
+                },
+            ]
+            with open(trace_path, "w") as tf:
+                for r in recs:
+                    tf.write(json.dumps(r) + "\n")
+            ir = normalize_ir.normalize_trace(
+                trace_path=trace_path,
+                srctree=srctree,
+                objtree=objtree,
+                shim_dir=td,
+                tool_paths={},
+                config_meta={
+                    "arch": "x86_64", "srcarch": "x86", "kernel_version": "6.18.69",
+                    "compiler": "clang", "variant": "base",
+                    "boot_image_rel": "arch/x86/boot/compressed/vmlinux.bin.lz4",
+                },
+                root_targets=["arch/x86/boot/compressed/vmlinux.bin.lz4"],
+            )
+            # Linux 6.18 standalone vmlinux.relocs must NOT be claimed by vmlinux.unstripped!
+            self.assertIn("arch/x86/boot/compressed/vmlinux.relocs", ir["nodes"])
+            self.assertNotIn("arch/x86/boot/compressed/vmlinux.relocs", ir["nodes"]["vmlinux.unstripped"]["out_rels"])
+            # Dynamic runtime size_append replaces hardcoded stub-CC octal bytes!
+            lz4_cmd = ir["nodes"]["arch/x86/boot/compressed/vmlinux.bin.lz4"]["cmds"][0]
+            self.assertNotIn(r"\340\004\000\000", lz4_cmd)
+            self.assertIn("wc -c", lz4_cmd)
 
 if __name__ == "__main__":
     unittest.main()

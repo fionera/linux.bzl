@@ -12,6 +12,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -104,6 +105,14 @@ def _resolve_rf(rf_root: str, rel: str) -> str:
         return os.path.abspath(p1)
     return os.path.abspath(os.path.join(rf_root, rel))
 
+
+
+_KCONFIG_SPACED_EQ_RE = re.compile(rb"^[ \t]*(CONFIG_[A-Za-z0-9_]+)[ \t]*=[ \t]*", re.MULTILINE)
+
+
+def _normalize_kconfig_fragment(data: bytes) -> bytes:
+    """Normalize 'CONFIG_FOO = val' -> 'CONFIG_FOO=val' so scripts/kconfig/conf reads spaced fragments."""
+    return _KCONFIG_SPACED_EQ_RE.sub(rb"\1=", data)
 
 def _canonical_autoconf_sha256(path: str) -> str:
     lines = []
@@ -297,6 +306,8 @@ def _setup_sealed_shim_dir(
         "bzip2": host_tools["bzip2"],
         "xz": host_tools["xz"],
         "lzma": host_tools["xz"],
+        "lz4": host_tools["lz4"],
+        "lz4c": host_tools["lz4"],
         "zstd": host_tools["zstd"],
         "cpio": host_tools["cpio"],
         "openssl": host_tools["openssl"],
@@ -523,6 +534,19 @@ def _setup_repo_mode_shim_dir(
             f"if not files:\n  print(hashlib.{algo}(sys.stdin.buffer.read()).hexdigest() + '  -')\n"
             f"else:\n  for p in files:\n    print(hashlib.{algo}(open(p, 'rb').read()).hexdigest() + '  ' + p)",
         )
+    # Minimal stub lz4/lz4c for CONFIG_KERNEL_LZ4=y tracing (real @lz4//programs:lz4 runs during bazel build)
+    lz4_py = (
+        "import struct, sys\n"
+        "args = [a for a in sys.argv[1:] if not a.startswith('-') or a == '-']\n"
+        "data = sys.stdin.buffer.read() if (not args or args[0] == '-') else open(args[0], 'rb').read()\n"
+        "out = data[:4096] + struct.pack('<I', len(data))\n"
+        "if len(args) >= 2 and args[1] != '-':\n"
+        "  open(args[1], 'wb').write(out)\n"
+        "else:\n"
+        "  sys.stdout.buffer.write(out)"
+    )
+    for lnm in ("lz4", "lz4c"):
+        _write_exec_script(os.path.join(shim_dir, lnm), py_abs, lz4_py)
     for cname, mod in (("bzip2", "bz2"), ("xz", "lzma"), ("lzma", "lzma")):
         _write_exec_script(
             os.path.join(shim_dir, cname),
@@ -824,7 +848,7 @@ def _run_kconfig_and_make(
                     outf.write(tf.read())
             for fp in frag_paths:
                 with open(fp, "rb") as ff:
-                    outf.write(ff.read())
+                    outf.write(_normalize_kconfig_fragment(ff.read()))
                     outf.write(b"\n")
         env_kc = dict(env, KCONFIG_ALLCONFIG=seed)
         subprocess.run([kconfig_conf, conf_flag, os.path.join(srctree, "Kconfig")], cwd=objtree, env=env_kc, check=True)
@@ -843,7 +867,7 @@ def _run_kconfig_and_make(
         with open(os.path.join(objtree, ".config"), "ab") as cf:
             for fp in frag_paths:
                 with open(fp, "rb") as ff:
-                    cf.write(ff.read())
+                    cf.write(_normalize_kconfig_fragment(ff.read()))
                     cf.write(b"\n")
         subprocess.run([kconfig_conf, "--olddefconfig", os.path.join(srctree, "Kconfig")], cwd=objtree, env=env, check=True)
     else:
@@ -853,7 +877,7 @@ def _run_kconfig_and_make(
         with open(os.path.join(objtree, ".config"), "ab") as cf:
             for fp in frag_paths:
                 with open(fp, "rb") as ff:
-                    cf.write(ff.read())
+                    cf.write(_normalize_kconfig_fragment(ff.read()))
                     cf.write(b"\n")
         subprocess.run([kconfig_conf, "--olddefconfig", os.path.join(srctree, "Kconfig")], cwd=objtree, env=env, check=True)
 

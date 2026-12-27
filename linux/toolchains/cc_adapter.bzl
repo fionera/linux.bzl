@@ -385,6 +385,8 @@ def add_host_tool_shims(args, host_tools, make_info = None, flex_tc = None, biso
     args.add("--shim", "bzip2=" + host_tools.bzip2.path)
     args.add("--shim", "xz=" + host_tools.xz.path)
     args.add("--shim", "lzma=" + host_tools.xz.path)
+    args.add("--shim", "lz4=" + host_tools.lz4.path)
+    args.add("--shim", "lz4c=" + host_tools.lz4.path)
     args.add("--shim", "zstd=" + host_tools.zstd.path)
     args.add("--shim", "cpio=" + host_tools.cpio.path)
     args.add("--shim", "openssl=" + host_tools.openssl.path)

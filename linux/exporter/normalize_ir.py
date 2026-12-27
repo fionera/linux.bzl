@@ -645,7 +645,7 @@ def normalize_trace(
             for rd in raw_deps:
                 if rd not in parent["raw_deps"]:
                     parent["raw_deps"].append(rd)
-            if os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")):
+            if any("relocs" in c for c in cleaned_lines) and os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")):
                 if "arch/x86/boot/compressed/vmlinux.relocs" not in parent["out_rels"]:
                     parent["out_rels"].append("arch/x86/boot/compressed/vmlinux.relocs")
                     make_order["arch/x86/boot/compressed/vmlinux.relocs"] = parent["order"]
@@ -666,7 +666,11 @@ def normalize_trace(
                 out_rels.append("System.map")
             if os.path.exists(os.path.join(objtree, "vmlinux.map")) and "vmlinux.map" not in out_rels:
                 out_rels.append("vmlinux.map")
-            if os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")) and "arch/x86/boot/compressed/vmlinux.relocs" not in out_rels:
+            if (
+                any("Makefile.postlink" in c or "tools/relocs" in c for c in cleaned_lines)
+                and os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs"))
+                and "arch/x86/boot/compressed/vmlinux.relocs" not in out_rels
+            ):
                 out_rels.append("arch/x86/boot/compressed/vmlinux.relocs")
         if tgt.startswith("rust/") and tgt.endswith(".o"):
             rmeta_cand = "rust/lib" + os.path.basename(tgt)[:-2] + ".rmeta"
@@ -740,6 +744,45 @@ def normalize_trace(
                     env_out[ek] = tok_full(ev)
 
         cmds_final = list(cleaned_lines)
+
+        # Rewrite Make-time `$(call size_append, ...)` hardcoded 4-byte octal sizes (which reflect stub-CC sizes
+        # during trace!) into runtime 32-bit little-endian byte-count computation for lz4/bzip2/lzma/lzo/xz/zstd!
+        _SIZE_APPEND_PIPE_RE = re.compile(
+            r'^\{\s*cat\s+([^|]+?)\s*\|\s*(.+?);\s*printf\s+(?:\\{1,2}[0-7]{3}){4}\s*;\s*\}\s*>\s*(\S+)\s*$'
+        )
+        _SIZE_APPEND_ONLY_RE = re.compile(
+            r'^printf\s+(?:\\{1,2}[0-7]{3}){4}\s*>\s*(\S+)\s*$'
+        )
+        def _mk_size_calc(files_expr: str) -> str:
+            return (
+                '_sz=0; for _f in ' + files_expr + '; do _sz=$((_sz + $(wc -c < "$_f"))); done; '
+                + 'printf "$(printf ' + "'" + r'\%03o\%03o\%03o\%03o' + "'"
+                + ' $((_sz & 255)) $(((_sz >> 8) & 255)) $(((_sz >> 16) & 255)) $(((_sz >> 24) & 255)))"'
+            )
+        rewritten_cmds: List[str] = []
+        for _c in cmds_final:
+            _m = _SIZE_APPEND_PIPE_RE.match(_c.strip())
+            if _m:
+                _files_expr, _comp_expr, _out_expr = _m.group(1).strip(), _m.group(2).strip(), _m.group(3).strip()
+                rewritten_cmds.append(
+                    "{ cat " + _files_expr + " | " + _comp_expr + "; " + _mk_size_calc(_files_expr) + "; } > " + _out_expr
+                )
+                continue
+            _m2 = _SIZE_APPEND_ONLY_RE.match(_c.strip())
+            if _m2:
+                _dep_files = [
+                    (d[4:] if d.startswith("obj:") else ("{{SRCTREE}}/" + d[4:]))
+                    for d in raw_deps
+                    if d.startswith(("obj:", "src:")) and not d.endswith("FORCE")
+                ]
+                if _dep_files:
+                    rewritten_cmds.append(
+                        "{ " + _mk_size_calc(" ".join(_dep_files)) + "; } > " + _m2.group(1).strip()
+                    )
+                    continue
+            rewritten_cmds.append(_c)
+        cmds_final = rewritten_cmds
+
         # Special-case link-vmlinux.sh: prevent internal sub-make for init/version-timestamp.o (already a Bazel dep!)
         if tgt in ("vmlinux", "vmlinux.unstripped") and any("link-vmlinux.sh" in c for c in cmds_final):
             env_out["MAKE"] = "true"

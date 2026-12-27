@@ -74,6 +74,7 @@ linux_compile_commands = _linux_compile_commands
 linux_uapi_headers = _linux_uapi_headers
 linux_modules_install = _linux_modules_install
 linux_initramfs = _linux_initramfs
+initramfs = _linux_initramfs
 linux_sign_module = _linux_sign_module
 linux_rust_project = _linux_rust_project
 linux_savedefconfig = _linux_savedefconfig

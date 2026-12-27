@@ -336,7 +336,7 @@ static void test_exec_runner_fragment_verification(const char *exec_runner, cons
 
     /* Valid fragment + dropped option explicitly annotated with # nocheck */
     f = fopen(frag_ok, "wb"); assert(f);
-    fputs("CONFIG_64BIT=y\n# CONFIG_SWAP is not set\nCONFIG_DROPPED_OK=y # nocheck\n", f);
+    fputs("CONFIG_64BIT = y\nCONFIG_MODULES=y\nCONFIG_SWAP = n\n# CONFIG_SWAP is not set\nCONFIG_DROPPED_OK = y # nocheck\n", f);
     fclose(f);
 
     /* Fragment with silently dropped option (must FAIL!) */

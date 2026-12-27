@@ -1,0 +1,29 @@
+load("@bazel_skylib//rules:select_file.bzl", "select_file")
+load("@rules_linux//:linux.bzl", "linux_kernel_gateway")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["sonic.config"])
+
+linux_kernel_gateway(
+    name = "sonic_kernel_gw",
+    kernel = "@sonic_kernel//:kernel",
+    platform = "@rules_linux//platforms:linux_x86_64_clang",
+)
+
+filegroup(
+    name = "sonic_modules",
+    srcs = [":sonic_kernel_gw"],
+    output_group = "modules",
+)
+
+select_file(
+    name = "linux_ngbde_ko",
+    srcs = ":sonic_modules",
+    subpath = "linux_ngbde.ko",
+)
+
+filegroup(
+    name = "sonic_linux_ngbde_module_test",
+    srcs = [":linux_ngbde_ko"],
+)

@@ -43,22 +43,35 @@ int main(void) {
     }
     fflush(stdout);
 
-    if (load_ko("/lib/modules/6.12.123/kernel/fs/configfs/configfs.ko") != 0 ||
-        load_ko("/lib/modules/6.12.123/extra/e2e_mod_a.ko") != 0 ||
-        load_ko("/lib/modules/6.12.123/extra/e2e_mod_b.ko") != 0) {
-        fprintf(stderr, "init: MODULE LOAD FAILED\n");
-        fflush(stderr);
-        reboot(RB_POWER_OFF);
-        return 1;
-    }
-
     struct stat st;
-    if (stat("/sys/module/e2e_mod_b", &st) == 0 && stat("/sys/module/configfs", &st) == 0) {
-        printf("RULES_LINUX_QEMU_INSMOD_OK\n");
+    if (stat("/test_module.ko", &st) == 0) {
+        if (load_ko("/test_module.ko") != 0) {
+            fprintf(stderr, "init: MODULE LOAD FAILED\n");
+            fflush(stderr);
+            reboot(RB_POWER_OFF);
+            return 1;
+        }
+        printf("LINUX_BZL_MODULE_LOAD_OK\n");
         fflush(stdout);
+    } else if (stat("/lib/modules/6.12.123/extra/e2e_mod_a.ko", &st) == 0) {
+        if (load_ko("/lib/modules/6.12.123/kernel/fs/configfs/configfs.ko") != 0 ||
+            load_ko("/lib/modules/6.12.123/extra/e2e_mod_a.ko") != 0 ||
+            load_ko("/lib/modules/6.12.123/extra/e2e_mod_b.ko") != 0) {
+            fprintf(stderr, "init: MODULE LOAD FAILED\n");
+            fflush(stderr);
+            reboot(RB_POWER_OFF);
+            return 1;
+        }
+        if (stat("/sys/module/e2e_mod_b", &st) == 0 && stat("/sys/module/configfs", &st) == 0) {
+            printf("RULES_LINUX_QEMU_INSMOD_OK\n");
+            fflush(stdout);
+        } else {
+            fprintf(stderr, "init: /sys/module verification failed!\n");
+            fflush(stderr);
+        }
     } else {
-        fprintf(stderr, "init: /sys/module verification failed!\n");
-        fflush(stderr);
+        printf("LINUX_BZL_BOOT_OK\n");
+        fflush(stdout);
     }
 
     sync();

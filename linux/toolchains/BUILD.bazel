@@ -47,6 +47,7 @@ linux_host_tools_toolchain(
     sed = "@sed//:sed",
     toybox = "@rules_linux_toybox//:toybox",
     xz = "@xz//:xz",
+    lz4 = "@lz4//programs:lz4",
     zstd = "@zstd//:zstd_cli",
 )
 

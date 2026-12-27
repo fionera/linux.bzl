@@ -21,8 +21,17 @@ _qemu_target_transition = transition(
     outputs = ["//:qemu_system_target"],
 )
 
+def _reset_qemu_target_transition_impl(_settings, _attr):
+    return {"//:qemu_system_target": "x86_64"}
+
+_reset_qemu_target_transition = transition(
+    implementation = _reset_qemu_target_transition_impl,
+    inputs = [],
+    outputs = ["//:qemu_system_target"],
+)
+
 def _rules_qemu_boot_test_impl(ctx):
-    kinfo = ctx.attr.kernel[LinuxKernelInfo]
+    kinfo = ctx.attr.kernel[0][LinuxKernelInfo]
     qtc = ctx.toolchains[_QEMU_TC]
 
     cmdline = ctx.attr.kernel_cmdline if ctx.attr.kernel_cmdline else (
@@ -39,9 +48,10 @@ def _rules_qemu_boot_test_impl(ctx):
         "FAIL_ON_OOPS=1",
     ]
     rf_files = [qtc.qemu_system, qtc.system_data_anchor, kinfo.image]
-    if ctx.file.initramfs != None:
-        manifest_lines.append("INITRAMFS=" + ctx.file.initramfs.short_path)
-        rf_files.append(ctx.file.initramfs)
+    initramfs_file = ctx.files.initramfs[0] if ctx.files.initramfs else None
+    if initramfs_file != None:
+        manifest_lines.append("INITRAMFS=" + initramfs_file.short_path)
+        rf_files.append(initramfs_file)
     for pat in ctx.attr.expect_patterns:
         manifest_lines.append("EXPECT=" + pat)
 
@@ -59,8 +69,8 @@ rules_qemu_boot_test = rule(
     test = True,
     cfg = _qemu_target_transition,
     attrs = {
-        "kernel": attr.label(providers = [LinuxKernelInfo], mandatory = True),
-        "initramfs": attr.label(allow_single_file = True),
+        "kernel": attr.label(providers = [LinuxKernelInfo], cfg = _reset_qemu_target_transition, mandatory = True),
+        "initramfs": attr.label(allow_single_file = True, cfg = _reset_qemu_target_transition),
         "system_target": attr.string(default = "x86_64"),
         "expect_patterns": attr.string_list(default = ["RULES_LINUX_QEMU_INSMOD_OK"]),
         "kernel_cmdline": attr.string(default = ""),
@@ -94,4 +104,28 @@ musl_binary = rule(
         "bin": attr.label(executable = True, cfg = _musl_transition, mandatory = True),
         "platform": attr.label(mandatory = True),
     },
+)
+
+def _zero_shell_build_test_impl(ctx):
+    all_files = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.targets])
+    exe = ctx.actions.declare_file(ctx.label.name)
+    ctx.actions.symlink(output = exe, target_file = ctx.executable._pass_bin, is_executable = True)
+    return [DefaultInfo(
+        executable = exe,
+        files = depset([exe], transitive = [all_files]),
+        runfiles = ctx.runfiles(files = [exe], transitive_files = all_files),
+    )]
+
+zero_shell_build_test = rule(
+    implementation = _zero_shell_build_test_impl,
+    test = True,
+    attrs = {
+        "targets": attr.label_list(allow_files = True, mandatory = True),
+        "_pass_bin": attr.label(
+            default = Label("//:true_test_bin"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    doc = "Zero-shell replacement for bazel_skylib build_test (avoids genrule /bin/bash dependency under --shell_executable=/none).",
 )

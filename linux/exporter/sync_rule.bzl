@@ -173,6 +173,7 @@ def _linux_kernel_sync_impl(ctx):
         "pigz": host_tools.pigz.short_path,
         "bzip2": host_tools.bzip2.short_path,
         "xz": host_tools.xz.short_path,
+        "lz4": host_tools.lz4.short_path,
         "zstd": host_tools.zstd.short_path,
         "cpio": host_tools.cpio.short_path,
         "openssl": host_tools.openssl.short_path,

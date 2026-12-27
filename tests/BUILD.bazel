@@ -10,6 +10,7 @@ zero_shell_py_test(
         "//linux/exporter:emit_rust_project.py",
         "//linux/exporter:normalize_ir.py",
         "//linux/exporter:scan_includes.py",
+        "//linux/exporter:trace_kbuild.py",
     ],
 )
 

@@ -3,11 +3,13 @@ module(
     version = "0.0.0",
 )
 
-# Standalone consumer module verifying Bzlmod repo-mapping hygiene & zero checked-in rendered files:
+# Standalone consumer module verifying Bzlmod repo-mapping hygiene, multi-arch/multi-version
+# QEMU TCG boot + finit_module insmod, and zero checked-in rendered files:
 # - Renames llvm -> @hermetic_llvm (no @llvm or @@// leaks!)
 # - Does NOT bazel_dep on openssl, elfutils, zlib, gawk, kmod, pahole, rules_python, etc.
 # - Uses reproducible linux_kernels module extension (zero generated files in source tree!)
 bazel_dep(name = "rules_linux", version = "0.1.0")
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "llvm", version = "0.8.28", repo_name = "hermetic_llvm")
@@ -25,6 +27,10 @@ qemu.system_toolchain(
     system_target = "x86_64-softmmu",
     target_settings = ["//:qemu_system_x86_64"],
 )
+qemu.system_toolchain(
+    system_target = "aarch64-softmmu",
+    target_settings = ["//:qemu_system_aarch64"],
+)
 use_repo(qemu, "qemu_system_toolchains", "qemu_user_toolchains")
 register_toolchains("@qemu_system_toolchains//:all")
 
@@ -35,8 +41,14 @@ linux_source_repository(
     version = "6.12.123",
 )
 
+linux_source_repository(
+    name = "consumer_linux_6_18",
+    version = "6.18.69",
+)
+
 linux_kernels = use_extension("@rules_linux//:extensions.bzl", "linux_kernels")
 
+# Chained out-of-tree C modules + in-tree configfs.ko test kernel (6.12 x86_64)
 linux_kernels.kernel(
     name = "e2e_kernel_6_12",
     arch = "x86_64",
@@ -48,4 +60,61 @@ linux_kernels.kernel(
     targets = ["vmlinux", "modules", "bzImage"],
     variant = "base",
 )
-use_repo(linux_kernels, "e2e_kernel_6_12")
+
+# Full multi-version x multi-arch QEMU TCG boot & in-tree test_module.ko matrix (all lazy!)
+linux_kernels.kernel(
+    name = "e2e_6_12_x86_64",
+    arch = "x86_64",
+    base_config = "alldefconfig",
+    config_name = "x86_64_clang",
+    fragments = ["//:tiny.config"],
+    kernel_version = "6.12.123",
+    source = "@consumer_linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+
+linux_kernels.kernel(
+    name = "e2e_6_12_aarch64",
+    arch = "arm64",
+    base_config = "alldefconfig",
+    config_name = "arm64_clang",
+    fragments = ["//:tiny_arm64.config"],
+    kernel_version = "6.12.123",
+    source = "@consumer_linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "Image"],
+    variant = "base",
+)
+
+linux_kernels.kernel(
+    name = "e2e_6_18_x86_64",
+    arch = "x86_64",
+    base_config = "alldefconfig",
+    config_name = "x86_64_clang",
+    fragments = ["//:tiny.config"],
+    kernel_version = "6.18.69",
+    source = "@consumer_linux_6_18//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+
+linux_kernels.kernel(
+    name = "e2e_6_18_aarch64",
+    arch = "arm64",
+    base_config = "alldefconfig",
+    config_name = "arm64_clang",
+    fragments = ["//:tiny_arm64.config"],
+    kernel_version = "6.18.69",
+    source = "@consumer_linux_6_18//:Makefile",
+    targets = ["vmlinux", "modules", "Image"],
+    variant = "base",
+)
+
+use_repo(
+    linux_kernels,
+    "e2e_6_12_aarch64",
+    "e2e_6_12_x86_64",
+    "e2e_6_18_aarch64",
+    "e2e_6_18_x86_64",
+    "e2e_kernel_6_12",
+)

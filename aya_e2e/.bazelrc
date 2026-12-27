@@ -1,0 +1,5 @@
+common --incompatible_strict_action_env
+common --@rules_rust//rust/toolchain/channel=nightly
+build --experimental_output_paths=strip
+build --host_platform=@linux.bzl//platforms:host_linux_x86_64
+test --test_output=all
