@@ -1,17 +1,17 @@
 """Zero-shell fixdep-style per-symbol Kconfig header splitter (include/config/split/*.h)."""
 
-def _kernel_kconfig_split_impl(ctx):
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
-    split_prefix = obj_prefix + "/include/config/split"
+load("//linux/private:reproducibility.bzl", "declare_obj_file")
 
-    preamble = ctx.actions.declare_file(split_prefix + "/_preamble.h")
+def _kernel_kconfig_split_impl(ctx):
+    obj_prefix = ctx.attr.obj_prefix
+    preamble = declare_obj_file(ctx, "include/config/split/_preamble.h", obj_prefix)
     outputs = [preamble]
     out_groups = {"_preamble": depset([preamble])}
 
     manifest_lines = []
     for gid in sorted(ctx.attr.groups.keys()):
         syms = ctx.attr.groups[gid]
-        out_f = ctx.actions.declare_file(split_prefix + "/" + gid + ".h")
+        out_f = declare_obj_file(ctx, "include/config/split/" + gid + ".h", obj_prefix)
         outputs.append(out_f)
         out_groups[gid] = depset([out_f])
         manifest_lines.append(gid + (" " + " ".join(syms) if syms else ""))

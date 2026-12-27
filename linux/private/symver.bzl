@@ -1,6 +1,6 @@
 """Zero-shell per-object CONFIG_MODVERSIONS CRC (.cmd #SYMVER) rule for genksyms & 6.18 gendwarfksyms."""
 
-load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "declare_obj_file", "relative_path")
 load(
     "//linux/toolchains:cc_adapter.bzl",
     "add_host_tool_shims",
@@ -23,7 +23,7 @@ def _kernel_symver_impl(ctx):
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
 
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
+    obj_prefix = ctx.attr.obj_prefix
     obj_rel = ctx.attr.obj_rel
     if "/" in obj_rel:
         dpart, bpart = obj_rel.rsplit("/", 1)
@@ -31,7 +31,7 @@ def _kernel_symver_impl(ctx):
     else:
         cmd_rel = "." + obj_rel + ".cmd"
 
-    out_cmd = ctx.actions.declare_file(obj_prefix + "/" + cmd_rel)
+    out_cmd = declare_obj_file(ctx, cmd_rel, obj_prefix)
     suffix = "/" + cmd_rel
     objtree_root = out_cmd.path[:-len(suffix)]
     srctree_root = ctx.file.srctree_anchor.dirname if ctx.file.srctree_anchor else objtree_root

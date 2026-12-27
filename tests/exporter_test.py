@@ -510,5 +510,104 @@ class ExporterUnitTests(unittest.TestCase):
             self.assertIn(".vmlinux.export.c", ir["nodes"])
             self.assertNotIn(".vmlinux.export.c", ir["nodes"]["Module.symvers"]["out_rels"])
 
+
+    def test_emit_split_packages_subpackages_and_modpost_relocation(self):
+        ir = {
+            "meta": {
+                "arch": "x86_64",
+                "srcarch": "x86",
+                "kernel_version": "6.12.123",
+                "compiler": "clang",
+                "variant": "base",
+                "base_config": "allmodconfig",
+                "fragments": ["//k:h.fragment"],
+                "config_sha256": "2" * 64,
+                "boot_image_rel": "arch/x86/boot/bzImage",
+            },
+            "aliases": {
+                "fs/ext4/ext4.mod.c": "Module.symvers",
+                "System.map": "vmlinux",
+                "arch/x86/boot/compressed/vmlinux.relocs": "vmlinux",
+            },
+            "in_tree_kos": ["fs/ext4/ext4.ko"],
+            "in_tree_dtbs": [],
+            "symver_targets": [],
+            "sdk": {
+                "module_c_flags": ["-O2"],
+                "module_a_flags": ["-O2"],
+                "module_ld_flags": [],
+                "module_objtool_flags": [],
+                "generated_headers": ["include/generated/bounds.h"],
+                "has_objtool": False,
+                "module_common_o_rel": "",
+            },
+            "nodes": {
+                "include/generated/bounds.h": {
+                    "kind": "gen_action", "cmds": ["true"], "env": {},
+                    "src_deps": [], "gen_deps": [], "out_rels": ["include/generated/bounds.h"],
+                },
+                "fs/ext4/super.o": {
+                    "kind": "cc_object", "src_tree": "src", "src_rel": "fs/ext4/super.c",
+                    "copts": ["-O2", "-I{{SRCTREE}}/include", "-D__KBUILD_MODNAME=kmod_ext4"],
+                    "src_hdrs": ["include/linux/fs.h", "include/linux/mm.h"],
+                    "gen_deps": ["include/generated/autoconf.h", "include/generated/bounds.h"],
+                    "src_incbins": [], "gen_incbins": [], "config_syms": ["SMP"], "objtool_args": None,
+                },
+                "fs/ext4/inode.o": {
+                    "kind": "cc_object", "src_tree": "src", "src_rel": "fs/ext4/inode.c",
+                    "copts": ["-O2", "-I{{SRCTREE}}/include", "-D__KBUILD_MODNAME=kmod_ext4"],
+                    "src_hdrs": ["include/linux/fs.h", "include/linux/mm.h"],
+                    "gen_deps": ["include/generated/autoconf.h", "include/generated/bounds.h"],
+                    "src_incbins": [], "gen_incbins": [], "config_syms": ["SMP"], "objtool_args": None,
+                },
+                "fs/ext4/ext4.mod.o": {
+                    "kind": "cc_object", "src_tree": "obj", "src_rel": "fs/ext4/ext4.mod.c",
+                    "copts": ["-O2", "-DMODULE"],
+                    "src_hdrs": [], "gen_deps": ["include/generated/autoconf.h"],
+                    "src_incbins": [], "gen_incbins": [], "config_syms": ["SMP"], "objtool_args": None,
+                },
+                "fs/ext4/ext4.ko": {
+                    "kind": "gen_action", "cmds": ["{{LD}} -r -o fs/ext4/ext4.ko fs/ext4/super.o fs/ext4/inode.o fs/ext4/ext4.mod.o"],
+                    "env": {}, "src_deps": [], "gen_deps": ["fs/ext4/super.o", "fs/ext4/inode.o", "fs/ext4/ext4.mod.o"],
+                    "out_rels": ["fs/ext4/ext4.ko"],
+                },
+                "Module.symvers": {
+                    "kind": "gen_action", "cmds": ["scripts/mod/modpost -M -o Module.symvers -T modules.order vmlinux.o"],
+                    "env": {}, "src_deps": [], "gen_deps": ["vmlinux.o"],
+                    "out_rels": ["Module.symvers", "fs/ext4/ext4.mod.c"],
+                },
+                "vmlinux.o": {
+                    "kind": "gen_action", "cmds": ["true"], "env": {},
+                    "src_deps": [], "gen_deps": [], "out_rels": ["vmlinux.o"],
+                },
+                "vmlinux": {
+                    "kind": "gen_action", "cmds": ["{{SRCTREE}}/scripts/link-vmlinux.sh"], "env": {},
+                    "src_deps": [], "gen_deps": ["vmlinux.o"],
+                    "out_rels": ["vmlinux", "System.map", "arch/x86/boot/compressed/vmlinux.relocs"],
+                },
+                "arch/x86/boot/bzImage": {
+                    "kind": "gen_action", "cmds": ["true"], "env": {},
+                    "src_deps": [], "gen_deps": ["vmlinux"], "out_rels": ["arch/x86/boot/bzImage"],
+                },
+            },
+        }
+        files = emit_bazel.emit_split_packages(
+            {"allmod": ir}, "@@+linux_source_repository+linux_6_12", "k_allmod",
+            split_kconfig=True, repo_mode=True, min_pkg_targets=2, max_pkg_targets=3,
+        )
+        self.assertIn("BUILD.bazel", files)
+        self.assertIn("_groups/BUILD.bazel", files)
+        self.assertIn("_groups/flag_groups.bzl", files)
+        self.assertIn("obj/BUILD.bazel", files)
+        self.assertIn("obj/fs/ext4/BUILD.bazel", files)
+        # Root contract aliases point to sub-packages cleanly
+        self.assertIn('alias(name = "bzImage", actual = "//obj:t__arch__x86__boot__bzImage")', files["BUILD.bazel"])
+        self.assertIn('alias(name = "ext4_ko", actual = "//obj/fs/ext4:t__ext4.ko")', files["BUILD.bazel"])
+        # Module.symvers in //obj relocates *.mod.c to _modpost/ (zero package boundary crossing!)
+        self.assertIn('"_modpost/fs/ext4/ext4.mod.c"', files["obj/BUILD.bazel"])
+        # Local filegroup in //obj/fs/ext4 exposes relocated .mod.c to ext4.mod.o
+        self.assertIn('filegroup(name = "t__ext4.mod.c", srcs = ["//obj:t__Module.symvers"], output_group = "_modpost/fs/ext4/ext4.mod.c")', files["obj/fs/ext4/BUILD.bazel"])
+        self.assertIn('obj_prefix = "",', files["obj/fs/ext4/BUILD.bazel"])
+
 if __name__ == "__main__":
     unittest.main()

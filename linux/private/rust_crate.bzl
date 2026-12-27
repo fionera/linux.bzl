@@ -1,6 +1,6 @@
 """Zero-shell per-crate Rust-for-Linux compilation rule with rustc dep-info -> unused_inputs_list."""
 
-load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "declare_obj_file", "relative_path")
 
 def _kernel_rust_crate_impl(ctx):
     rust_tc = ctx.toolchains["//linux/toolchains:rust_toolchain_type"]
@@ -8,18 +8,18 @@ def _kernel_rust_crate_impl(ctx):
         fail("kernel_rust_crate '{}' requires a registered //linux/toolchains:rust_toolchain_type toolchain".format(ctx.label))
     rust = rust_tc.rust_info
 
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
+    obj_prefix = ctx.attr.obj_prefix
     out_rel = ctx.attr.out_rel
-    out_o = ctx.actions.declare_file(obj_prefix + "/" + out_rel)
-    depfile = ctx.actions.declare_file(obj_prefix + "/" + out_rel + ".d")
-    unused_file = ctx.actions.declare_file(obj_prefix + "/" + out_rel + ".unused")
+    out_o = declare_obj_file(ctx, out_rel, obj_prefix)
+    depfile = declare_obj_file(ctx, out_rel + ".d", obj_prefix)
+    unused_file = declare_obj_file(ctx, out_rel + ".unused", obj_prefix)
 
     outputs = [out_o, depfile, unused_file]
     out_groups = {out_rel: depset([out_o])}
 
     rmeta_file = None
     if ctx.attr.rmeta_rel:
-        rmeta_file = ctx.actions.declare_file(obj_prefix + "/" + ctx.attr.rmeta_rel)
+        rmeta_file = declare_obj_file(ctx, ctx.attr.rmeta_rel, obj_prefix)
         outputs.append(rmeta_file)
         out_groups[ctx.attr.rmeta_rel] = depset([rmeta_file])
 

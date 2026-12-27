@@ -1,7 +1,7 @@
 """Zero-shell thin archive rule propagating transitive .o files for sandbox visibility."""
 
 load("//linux:providers.bzl", "KernelArchiveInfo")
-load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "declare_obj_file", "relative_path")
 load("//linux/toolchains:cc_adapter.bzl", "resolve_target_cc")
 
 def _kernel_archive_impl(ctx):
@@ -9,9 +9,9 @@ def _kernel_archive_impl(ctx):
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
 
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
+    obj_prefix = ctx.attr.obj_prefix
     out_rel = ctx.attr.out_rel
-    out_a = ctx.actions.declare_file(obj_prefix + "/" + out_rel)
+    out_a = declare_obj_file(ctx, out_rel, obj_prefix)
     suffix = "/" + out_rel
     objtree_root = out_a.path[:-len(suffix)]
 

@@ -6,6 +6,7 @@ load(
     "//linux/private:reproducibility.bzl",
     "REPRODUCIBLE_ENV",
     "build_pkg_config_wrapper_body",
+    "declare_obj_file",
     "extract_cc_info_libs_and_incs",
     "relative_path",
 )
@@ -53,13 +54,13 @@ def _kernel_gen_action_impl(ctx):
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
     exec_cc = ctx.attr._linux_exec_cc[ExecCcInfo].cc if use_linux_host else ctx.attr._exec_cc[ExecCcInfo].cc
 
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
+    obj_prefix = ctx.attr.obj_prefix
     out_files = []
     out_groups = {}
     pm_ext = rust_info.proc_macro_ext if rust_info != None else "so"
     for raw_rel in ctx.attr.out_rels:
         rel = raw_rel.replace("{{PROC_MACRO_EXT}}", pm_ext)
-        f = ctx.actions.declare_file(obj_prefix + "/" + rel)
+        f = declare_obj_file(ctx, rel, obj_prefix)
         out_files.append(f)
         out_groups[rel] = depset([f])
 

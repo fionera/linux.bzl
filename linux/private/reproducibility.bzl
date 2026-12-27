@@ -46,6 +46,24 @@ def strip_obj_prefix(file_path, objtree_root):
         return file_path[len(prefix):]
     return relative_path(objtree_root, file_path)
 
+
+def declare_obj_file(ctx, obj_rel, obj_prefix = "obj"):
+    """Declares an objtree output file at `<objtree_root>/<obj_rel>` in both single-package
+    (obj_prefix='obj') and split sub-package (package 'obj' or 'obj/<dir>' with obj_prefix='') modes."""
+    pfx = obj_prefix.rstrip("/")
+    if pfx:
+        return ctx.actions.declare_file(pfx + "/" + obj_rel)
+    pkg = ctx.label.package
+    if pkg.startswith("obj/"):
+        sub = pkg[4:]
+        sub_pfx = sub + "/"
+        if not obj_rel.startswith(sub_pfx):
+            fail("Target {} in package '{}' cannot declare obj_rel '{}' outside '{}'".format(
+                ctx.label, pkg, obj_rel, sub,
+            ))
+        return ctx.actions.declare_file(obj_rel[len(sub_pfx):])
+    return ctx.actions.declare_file(obj_rel)
+
 def extract_cc_info_libs_and_incs(cc_info_list):
     """Extracts execroot-relative include dirs and static library paths from CcInfo list."""
     incs = []

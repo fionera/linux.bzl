@@ -1,6 +1,6 @@
 """Zero-shell per-object C/Assembly compilation rule with unused_inputs_list header + fixdep Kconfig pruning."""
 
-load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "declare_obj_file", "relative_path")
 load("//linux/toolchains:cc_adapter.bzl", "resolve_target_cc")
 
 def _kernel_cc_object_impl(ctx):
@@ -8,11 +8,11 @@ def _kernel_cc_object_impl(ctx):
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
 
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
+    obj_prefix = ctx.attr.obj_prefix
     out_rel = ctx.attr.out_rel
-    out_o = ctx.actions.declare_file(obj_prefix + "/" + out_rel)
-    depfile = ctx.actions.declare_file(obj_prefix + "/" + out_rel + ".d")
-    unused_file = ctx.actions.declare_file(obj_prefix + "/" + out_rel + ".unused")
+    out_o = declare_obj_file(ctx, out_rel, obj_prefix)
+    depfile = declare_obj_file(ctx, out_rel + ".d", obj_prefix)
+    unused_file = declare_obj_file(ctx, out_rel + ".unused", obj_prefix)
 
     # Compute exact objtree_root by stripping out_rel from out_o.path
     suffix = "/" + out_rel

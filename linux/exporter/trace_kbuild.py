@@ -23,7 +23,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from emit_bazel import build_compile_commands_manifest_json, emit_unified_package
+from emit_bazel import build_compile_commands_manifest_json, emit_split_packages, emit_unified_package
 from normalize_ir import normalize_trace
 
 _TOYBOX_ALL_APPLETS = (
@@ -1016,7 +1016,7 @@ def run_repo_mode(spec: Dict[str, Any], out_dir: str, use_stub_cc: bool, split_k
             )
 
     t_em = time.monotonic()
-    build_txt, gd_txt = emit_unified_package(
+    pkg_files = emit_split_packages(
         irs=irs,
         source_repo=spec["source_repo"],
         sync_label=spec["repo_name"],
@@ -1025,15 +1025,25 @@ def run_repo_mode(spec: Dict[str, Any], out_dir: str, use_stub_cc: bool, split_k
     )
     cc_txt = build_compile_commands_manifest_json(irs)
     os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, "BUILD.bazel"), "w", encoding="utf-8") as f:
-        f.write(build_txt)
-    with open(os.path.join(out_dir, "graph_data.bzl"), "w", encoding="utf-8") as f:
-        f.write(gd_txt)
+    total_kb = 0
+    max_b_kb = 0
+    n_pkgs = 0
+    for rel_p, content in sorted(pkg_files.items()):
+        abs_p = os.path.join(out_dir, rel_p)
+        os.makedirs(os.path.dirname(abs_p), exist_ok=True)
+        with open(abs_p, "w", encoding="utf-8") as f:
+            f.write(content)
+        kb = len(content) // 1024
+        total_kb += kb
+        if rel_p.endswith("BUILD.bazel"):
+            n_pkgs += 1
+            if kb > max_b_kb:
+                max_b_kb = kb
     with open(os.path.join(out_dir, "compile_commands_manifest.json"), "w", encoding="utf-8") as f:
         f.write(cc_txt)
     print(
-        f"[rules_linux repo] emitted @{spec['repo_name']} {{BUILD.bazel ({len(build_txt)//1024} KiB), "
-        f"graph_data.bzl ({len(gd_txt)//1024} KiB)}} in {time.monotonic()-t_em:.2f}s",
+        f"[rules_linux repo] emitted @{spec['repo_name']} ({n_pkgs} Bazel packages, "
+        f"max BUILD={max_b_kb} KiB, total={total_kb} KiB) in {time.monotonic()-t_em:.2f}s",
         flush=True,
     )
     return 0

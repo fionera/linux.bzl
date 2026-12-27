@@ -1,7 +1,7 @@
 """Zero-shell native Kconfig rule with cryptographic auto.conf SHA-256 drift verification."""
 
 load("//linux:providers.bzl", "KernelConfigInfo")
-load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "declare_obj_file", "relative_path")
 load("//linux/toolchains:exec_groups.bzl", "LINUX_HOST_EXEC_GROUPS")
 load(
     "//linux/toolchains:cc_adapter.bzl",
@@ -20,12 +20,12 @@ def _kernel_kconfig_impl(ctx):
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
 
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
-    dot_config = ctx.actions.declare_file(obj_prefix + "/.config")
-    auto_conf = ctx.actions.declare_file(obj_prefix + "/include/config/auto.conf")
-    auto_conf_cmd = ctx.actions.declare_file(obj_prefix + "/include/config/auto.conf.cmd")
-    autoconf_h = ctx.actions.declare_file(obj_prefix + "/include/generated/autoconf.h")
-    rustc_cfg = ctx.actions.declare_file(obj_prefix + "/include/generated/rustc_cfg")
+    obj_prefix = ctx.attr.obj_prefix
+    dot_config = declare_obj_file(ctx, ".config", obj_prefix)
+    auto_conf = declare_obj_file(ctx, "include/config/auto.conf", obj_prefix)
+    auto_conf_cmd = declare_obj_file(ctx, "include/config/auto.conf.cmd", obj_prefix)
+    autoconf_h = declare_obj_file(ctx, "include/generated/autoconf.h", obj_prefix)
+    rustc_cfg = declare_obj_file(ctx, "include/generated/rustc_cfg", obj_prefix)
 
     objtree_root = dot_config.dirname
     # Determine srctree_root from Makefile in kconfig_files

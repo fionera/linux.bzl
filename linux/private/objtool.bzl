@@ -1,12 +1,12 @@
 """Zero-shell objtool post-processing rule routed to linux_host exec_group."""
 
-load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
+load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "declare_obj_file", "relative_path")
 load("//linux/toolchains:exec_groups.bzl", "LINUX_HOST_EXEC_GROUPS")
 
 def _kernel_objtool_impl(ctx):
-    obj_prefix = ctx.attr.obj_prefix.rstrip("/")
+    obj_prefix = ctx.attr.obj_prefix
     out_rel = ctx.attr.out_rel
-    out_o = ctx.actions.declare_file(obj_prefix + "/" + out_rel)
+    out_o = declare_obj_file(ctx, out_rel, obj_prefix)
     suffix = "/" + out_rel
     objtree_root = out_o.path[:-len(suffix)]
 
