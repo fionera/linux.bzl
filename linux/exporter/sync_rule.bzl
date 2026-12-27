@@ -7,7 +7,7 @@ load(
     "TOYBOX_APPLETS",
     "resolve_target_cc",
 )
-load("//linux/toolchains:defs.bzl", "ExecCcInfo")
+load("//linux/toolchains:defs.bzl", "ExecCcInfo", "ExecPyInfo")
 load("//linux/toolchains:exec_groups.bzl", "LINUX_HOST_EXEC_GROUPS")
 
 _KernelSyncConfigInfo = provider(
@@ -125,7 +125,7 @@ def _linux_kernel_sync_impl(ctx):
     bison_tc = eg_tcs["@rules_bison//bison:toolchain_type"].bison_toolchain
     rust_tc = eg_tcs["//linux/toolchains:rust_toolchain_type"]
     rust_info = rust_tc.rust_info if rust_tc != None else None
-    py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    py_tc = ctx.attr._exec_py[ExecPyInfo]
 
     exec_cc = ctx.attr._linux_exec_cc[ExecCcInfo].cc
     exec_all = exec_cc.all_files.to_list()
@@ -307,6 +307,11 @@ _linux_kernel_sync = rule(
             providers = [ExecCcInfo],
             cfg = config.exec("linux_host"),
         ),
+        "_exec_py": attr.label(
+            default = Label("//linux/toolchains:exec_py"),
+            providers = [ExecPyInfo],
+            cfg = "exec",
+        ),
         "_trace_script": attr.label(
             default = Label("//linux/exporter:trace_kbuild.py"),
             allow_single_file = True,
@@ -344,9 +349,7 @@ _linux_kernel_sync = rule(
             allow_single_file = True,
         ),
     },
-    toolchains = [
-        "@rules_python//python:toolchain_type",
-    ],
+    toolchains = [],
     exec_groups = LINUX_HOST_EXEC_GROUPS,
     fragments = ["cpp"],
 )

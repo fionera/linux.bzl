@@ -305,5 +305,58 @@ class ExporterUnitTests(unittest.TestCase):
             self.assertTrue(any(e["file"].endswith("init/main.c") for e in entries))
             self.assertTrue(any(e["file"].endswith("mods/foo.c") for e in entries))
 
+
+    def test_emit_unified_package_repo_mode_canonical_source_and_base_config_file(self):
+        ir = {
+            "meta": {
+                "name": "default",
+                "arch": "x86_64",
+                "srcarch": "x86",
+                "kernel_version": "6.12.123",
+                "compiler": "clang",
+                "variant": "base",
+                "base_config": "",
+                "base_config_file": "@@//:custom.config",
+                "fragments": ["@@//:extra.fragment"],
+                "config_sha256": "a" * 64,
+                "boot_image_rel": "vmlinux",
+            },
+            "aliases": {},
+            "in_tree_kos": [],
+            "in_tree_dtbs": [],
+            "symver_targets": [],
+            "sdk": {
+                "module_c_flags": ["-O2"],
+                "module_a_flags": ["-O2"],
+                "module_ld_flags": [],
+                "module_objtool_flags": [],
+                "generated_headers": [],
+                "has_objtool": False,
+                "module_common_o_rel": "",
+            },
+            "nodes": {
+                "vmlinux": {
+                    "kind": "gen_action",
+                    "cmds": ["true"],
+                    "env": {},
+                    "src_deps": ["Makefile"],
+                    "gen_deps": [],
+                    "out_rels": ["vmlinux", "System.map"],
+                },
+            },
+        }
+        b_txt, gd_txt = emit_bazel.emit_unified_package(
+            {"default": ir},
+            "@@+linux_source_repository+consumer_linux_6_12",
+            "e2e_kernel_6_12",
+            split_kconfig=True,
+            repo_mode=True,
+        )
+        self.assertIn("linux_kernels module extension (@e2e_kernel_6_12)", b_txt)
+        self.assertIn("linux_kernels module extension (@e2e_kernel_6_12)", gd_txt)
+        self.assertIn("@@+linux_source_repository+consumer_linux_6_12//:Makefile", b_txt)
+        self.assertNotIn("@@@+linux_source_repository", b_txt)
+        self.assertIn('base_config_file = "@@//:custom.config"', b_txt)
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,14 +30,14 @@ linux_cc_headers(
 
 linux_cc_library(
     name = "ddk_math_lib",
-    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    kernel = "@kernel_x86_64_6_12//:kernel",
     srcs = ["ddk_math.c"],
     deps = [":ddk_api_hdrs"],
 )
 
 linux_cc_module(
     name = "ddk_consumer_mod",
-    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    kernel = "@kernel_x86_64_6_12//:kernel",
     modname = "ddk_consumer",
     srcs = ["ddk_consumer.c"],
     deps = [
@@ -51,7 +51,7 @@ linux_cc_module(
 linux_vmlinux_h(
     name = "vmlinux_h_6_12",
     bpftool = "@linux_6_12//:bpftool",
-    kernel = "//examples/phase3/kernel_6_12:kernel",
+    kernel = "@kernel_p3_6_12//:kernel",
 )
 
 linux_bpf_object(
@@ -83,21 +83,21 @@ cc_binary(
 # 4. Zero-rebuild compile_commands.json generator for clangd
 linux_compile_commands(
     name = "compile_commands_6_12",
-    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    kernel = "@kernel_x86_64_6_12//:kernel",
     modules = [":ddk_consumer_mod"],
 )
 
 # 5. Zero-CLI-flag platform-transition gateways (build x86_64 GCC & arm64 Clang in ONE default bazel build!)
 linux_kernel_gateway(
     name = "gateway_gcc_6_12",
-    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    kernel = "@kernel_x86_64_6_12//:kernel",
     platform = "//platforms:linux_x86_64_gcc",
     variant = "base",
 )
 
 linux_kernel_gateway(
     name = "gateway_arm64_6_12",
-    kernel = "//examples/arm64/kernel_6_12:kernel",
+    kernel = "@kernel_arm64_6_12//:kernel",
     platform = "//platforms:linux_arm64_clang",
     variant = "base",
 )

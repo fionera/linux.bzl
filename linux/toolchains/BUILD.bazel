@@ -3,6 +3,7 @@ load(
     "kmod_depmod_wrapper",
     "linux_binutils_override",
     "linux_exec_cc",
+    "linux_exec_py",
     "linux_elf_btf_toolchain",
     "linux_host_tools_toolchain",
     "linux_make_toolchain",
@@ -92,4 +93,8 @@ toolchain(
 
 linux_exec_cc(
     name = "exec_cc",
+)
+
+linux_exec_py(
+    name = "exec_py",
 )

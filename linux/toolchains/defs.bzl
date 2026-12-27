@@ -277,6 +277,23 @@ linux_exec_cc = rule(
     fragments = ["cpp"],
 )
 
+ExecPyInfo = provider(
+    doc = "Resolved exec-host Python 3 runtime (depend on //linux/toolchains:exec_py with cfg='exec').",
+    fields = {
+        "interpreter": "File: exec-host python3 executable.",
+        "files": "depset[File]: exec-host python3 runtime files.",
+    },
+)
+
+def _linux_exec_py_impl(ctx):
+    py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    return [ExecPyInfo(interpreter = py_tc.interpreter, files = py_tc.files)]
+
+linux_exec_py = rule(
+    implementation = _linux_exec_py_impl,
+    toolchains = ["@rules_python//python:toolchain_type"],
+)
+
 LinuxRustToolchainInfo = provider(
     doc = "Optional Rust-for-Linux toolchain (rustc, rust-src library, bindgen, libclang, proc_macro_ext).",
     fields = {

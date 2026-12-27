@@ -1,7 +1,7 @@
 """Zero-shell generic Kbuild action (codegen, hostprogs, modpost, .ko, vmlinux, bzImage)."""
 
 load("//linux:providers.bzl", "KernelArchiveInfo")
-load("//linux/toolchains:defs.bzl", "ExecCcInfo")
+load("//linux/toolchains:defs.bzl", "ExecCcInfo", "ExecPyInfo")
 load(
     "//linux/private:reproducibility.bzl",
     "REPRODUCIBLE_ENV",
@@ -32,7 +32,7 @@ def _kernel_gen_action_impl(ctx):
         m4_tc = eg_tcs["@rules_m4//m4:toolchain_type"].m4_toolchain
         flex_tc = eg_tcs["@rules_flex//flex:toolchain_type"].flex_toolchain
         bison_tc = eg_tcs["@rules_bison//bison:toolchain_type"].bison_toolchain
-        py_tc = eg_tcs["@rules_python//python:toolchain_type"].py3_runtime
+        py_tc = ctx.attr._linux_exec_py[ExecPyInfo]
         rust_tc = eg_tcs["//linux/toolchains:rust_toolchain_type"]
         rust_info = rust_tc.rust_info if rust_tc != None else None
         recipe_runner = ctx.executable._linux_recipe_runner
@@ -43,7 +43,7 @@ def _kernel_gen_action_impl(ctx):
         m4_tc = ctx.toolchains["@rules_m4//m4:toolchain_type"].m4_toolchain
         flex_tc = ctx.toolchains["@rules_flex//flex:toolchain_type"].flex_toolchain
         bison_tc = ctx.toolchains["@rules_bison//bison:toolchain_type"].bison_toolchain
-        py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+        py_tc = ctx.attr._exec_py[ExecPyInfo]
         rust_tc = ctx.toolchains["//linux/toolchains:rust_toolchain_type"]
         rust_info = rust_tc.rust_info if rust_tc != None else None
         recipe_runner = ctx.executable._recipe_runner
@@ -315,6 +315,16 @@ kernel_gen_action = rule(
             providers = [ExecCcInfo],
             cfg = config.exec("linux_host"),
         ),
+        "_exec_py": attr.label(
+            default = Label("//linux/toolchains:exec_py"),
+            providers = [ExecPyInfo],
+            cfg = "exec",
+        ),
+        "_linux_exec_py": attr.label(
+            default = Label("//linux/toolchains:exec_py"),
+            providers = [ExecPyInfo],
+            cfg = config.exec("linux_host"),
+        ),
     },
     toolchains = [
         "@rules_cc//cc:toolchain_type",
@@ -323,7 +333,6 @@ kernel_gen_action = rule(
         "@rules_m4//m4:toolchain_type",
         "@rules_flex//flex:toolchain_type",
         "@rules_bison//bison:toolchain_type",
-        "@rules_python//python:toolchain_type",
         config_common.toolchain_type("//linux/toolchains:binutils_toolchain_type", mandatory = False),
         config_common.toolchain_type("//linux/toolchains:rust_toolchain_type", mandatory = False),
     ],

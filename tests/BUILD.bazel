@@ -33,17 +33,17 @@ cc_test(
     srcs = ["artifact_verify_test.c"],
     copts = ["-O2", "-std=gnu11", "-Wall", "-Wextra"],
     args = [
-        "--bzimage", "$(rootpath //examples/x86_64/kernel_6_12:bzImage)",
-        "--vmlinux-btf", "$(rootpath //examples/phase3/kernel_6_12:vmlinux)",
+        "--bzimage", "$(rootpath @kernel_x86_64_6_12//:bzImage)",
+        "--vmlinux-btf", "$(rootpath @kernel_p3_6_12//:vmlinux)",
         "--signed-ko", "$(rootpath //examples/phase3:ext_mod_a_6_12_signed)",
         "--initramfs", "$(rootpath //examples/x86_64/packaging:initramfs_6_12_raw)",
         "--modules-tree", "$(rootpath //examples/phase3:modules_tree_p3_6_12)",
     ],
     data = [
+        "@kernel_p3_6_12//:vmlinux",
+        "@kernel_x86_64_6_12//:bzImage",
         "//examples/phase3:ext_mod_a_6_12_signed",
         "//examples/phase3:modules_tree_p3_6_12",
-        "//examples/phase3/kernel_6_12:vmlinux",
-        "//examples/x86_64/kernel_6_12:bzImage",
         "//examples/x86_64/packaging:initramfs_6_12_raw",
     ],
 )

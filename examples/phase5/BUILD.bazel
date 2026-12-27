@@ -12,7 +12,7 @@ load(
 package(default_visibility = ["//visibility:public"])
 
 # 1. Dynamic kernel backend (Bazel 10+ map_directory() / Bazel 9 allow_coarse_fallback zero-shell Kbuild)
-#    Exports the EXACT SAME LinuxKernelInfo + KernelSdkInfo contract as static linux_kernel_sync!
+#    Exports the EXACT SAME LinuxKernelInfo + KernelSdkInfo contract as linux_kernels!
 linux_dynamic_kernel(
     name = "dynamic_kernel_6_12",
     allow_coarse_fallback = True,
@@ -80,7 +80,7 @@ linux_boot_test(
         "RULES_LINUX_BOOT_OK",
     ],
     initramfs = "//examples/x86_64/packaging:initramfs_6_12_raw",
-    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    kernel = "@kernel_x86_64_6_12//:kernel",
     qemu = ":mock_qemu",
     timeout_seconds = 15,
 )

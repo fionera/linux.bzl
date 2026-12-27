@@ -2,10 +2,11 @@
 
 load("//linux:providers.bzl", "KernelCompileCommandsInfo", "KernelSdkInfo")
 load("//linux/toolchains:cc_adapter.bzl", "resolve_target_cc")
+load("//linux/toolchains:defs.bzl", "ExecPyInfo")
 
 def _linux_compile_commands_impl(ctx):
     sdk = ctx.attr.kernel[KernelSdkInfo]
-    py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    py_tc = ctx.attr._exec_py[ExecPyInfo]
     binutils_tc = ctx.toolchains["//linux/toolchains:binutils_toolchain_type"]
     binutils_ov = binutils_tc.binutils if binutils_tc != None else None
     target_cc = resolve_target_cc(ctx, binutils_override = binutils_ov)
@@ -68,10 +69,14 @@ linux_compile_commands = rule(
             default = Label("//linux/exporter:emit_compile_commands.py"),
             allow_single_file = True,
         ),
+        "_exec_py": attr.label(
+            default = Label("//linux/toolchains:exec_py"),
+            providers = [ExecPyInfo],
+            cfg = "exec",
+        ),
     },
     toolchains = [
         "@rules_cc//cc:toolchain_type",
-        "@rules_python//python:toolchain_type",
         config_common.toolchain_type("//linux/toolchains:binutils_toolchain_type", mandatory = False),
     ],
     fragments = ["cpp"],

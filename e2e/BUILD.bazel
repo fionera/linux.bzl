@@ -3,7 +3,6 @@ load(
     "@rules_linux//:linux.bzl",
     "linux_cc_module",
     "linux_initramfs",
-    "linux_kernel_sync",
     "linux_modules_install",
 )
 load(":rules_qemu_bridge.bzl", "musl_binary", "qemu_target_flag", "rules_qemu_boot_test")
@@ -46,33 +45,17 @@ musl_binary(
     platform = ":linux_x86_64_musl",
 )
 
-linux_kernel_sync(
-    name = "sync_6_12",
-    configs = {
-        "x86_64_clang": {
-            "platform": "@rules_linux//platforms:linux_x86_64_clang",
-            "base_config": "allnoconfig",
-            "fragments": ["//:qemu_x86_64.fragment"],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "base",
-        },
-    },
-    kernel_version = "6.12.123",
-    out_package = "kernel_6_12",
-    source_repo = "consumer_linux_6_12",
-)
-
 linux_cc_module(
     name = "e2e_mod_a",
     hdrs = ["e2e_mod_a.h"],
-    kernel = "//kernel_6_12:kernel",
+    kernel = "@e2e_kernel_6_12//:kernel",
     modname = "e2e_mod_a",
     srcs = ["e2e_mod_a.c"],
 )
 
 linux_cc_module(
     name = "e2e_mod_b",
-    kernel = "//kernel_6_12:kernel",
+    kernel = "@e2e_kernel_6_12//:kernel",
     modname = "e2e_mod_b",
     srcs = ["e2e_mod_b.c"],
     deps = [":e2e_mod_a"],
@@ -85,7 +68,7 @@ linux_modules_install(
         ":e2e_mod_a",
         ":e2e_mod_b",
     ],
-    kernel = "//kernel_6_12:kernel",
+    kernel = "@e2e_kernel_6_12//:kernel",
 )
 
 linux_initramfs(
@@ -113,7 +96,7 @@ rules_qemu_boot_test(
         "RULES_LINUX_QEMU_INSMOD_OK",
     ],
     initramfs = ":boot_initramfs",
-    kernel = "//kernel_6_12:kernel",
+    kernel = "@e2e_kernel_6_12//:kernel",
     system_target = "x86_64",
     timeout_seconds = 60,
 )

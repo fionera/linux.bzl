@@ -38,6 +38,32 @@ bazel_dep(name = "gcc_toolchain", version = "0.13.0", dev_dependency = True)
 
 python = use_extension("@rules_python//python/extensions:python.bzl", "python")
 python.toolchain(python_version = "3.12")
+use_repo(python, "python_3_12_host")
+
+# Expose minimal LLVM, musl-1.2.6, Linux UAPI headers, and macOS SDK for @rules_linux_trace_tools
+llvm_min = use_extension("@llvm//extensions:llvm_toolchain_minimal.bzl", "llvm_toolchain_minimal")
+use_repo(
+    llvm_min,
+    "llvm-toolchain-minimal-darwin-amd64",
+    "llvm-toolchain-minimal-darwin-arm64",
+    "llvm-toolchain-minimal-linux-amd64",
+    "llvm-toolchain-minimal-linux-arm64",
+    "llvm-toolchain-minimal-windows-amd64",
+    "llvm-toolchain-minimal-windows-arm64",
+)
+
+musl = use_extension("@llvm//runtimes/musl/extension:musl.bzl", "musl")
+use_repo(musl, "musl_libc")
+
+osx = use_extension("@llvm//extensions:osx.bzl", "osx")
+use_repo(osx, "macos_sdk")
+
+kernel_headers = use_extension("@llvm//kernel/extension:kernel_headers.bzl", "kernel_headers")
+use_repo(
+    kernel_headers,
+    "linux_kernel_headers_arm64.5.15.182",
+    "linux_kernel_headers_x86.5.15.182",
+)
 
 gcc_toolchains = use_extension("@gcc_toolchain//toolchain:module_extensions.bzl", "gcc_toolchains", dev_dependency = True)
 gcc_toolchains.toolchain(
@@ -46,16 +72,24 @@ gcc_toolchains.toolchain(
 )
 use_repo(gcc_toolchains, "gcc_toolchain_x86_64", "gcc_toolchain_x86_64_16_2_0")
 
-# Built-in zero-shell source repos (instrumented GNU Make 4.4.1, GNU bc 1.08.2, GNU bash 5.3)
+# Built-in zero-shell source repos (instrumented GNU Make 4.4.1, bc, bash, toybox, perl, m4, flex, bison)
 linux_tools = use_extension("//:extensions.bzl", "linux_tools")
 use_repo(
     linux_tools,
     "rules_linux_bash",
     "rules_linux_bc",
+    "rules_linux_bison_src",
+    "rules_linux_flex_src",
     "rules_linux_gnu_make",
+    "rules_linux_m4_src",
     "rules_linux_perl",
     "rules_linux_toybox",
 )
+
+# Single cached 100% from-source host bootstrap repo powering linux_kernels (built lazily once per host OS/CPU)
+trace_tools_repository = use_repo_rule("//linux/repos:trace_tools_repo.bzl", "trace_tools_repository")
+
+trace_tools_repository(name = "rules_linux_trace_tools")
 
 # Register dev target-only GCC toolchain BEFORE @llvm so:
 # - host/exec platform (no //config:compiler_gcc) ALWAYS resolves @llvm (0 host-tool rebuilds!)
@@ -72,7 +106,7 @@ register_toolchains(
     "//linux/toolchains:all",
 )
 
-# Dev-only upstream Linux LTS source repositories for examples & e2e verification
+# Dev-only upstream Linux LTS source repositories & reproducible linux_kernels graphs (zero checked-in files!)
 linux_source_repository = use_repo_rule("//:linux.bzl", "linux_source_repository")
 
 linux_source_repository(
@@ -85,4 +119,147 @@ linux_source_repository(
     name = "linux_6_18",
     version = "6.18.69",
     dev_dependency = True,
+)
+
+linux_kernels = use_extension("//:extensions.bzl", "linux_kernels", dev_dependency = True)
+
+# x86_64 Linux 6.12 (unified multi-config: Clang base, GCC 16.2.0 base, Clang debug)
+linux_kernels.kernel(
+    name = "kernel_x86_64_6_12",
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    config_name = "clang_base",
+    fragments = ["//examples/x86_64:base.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+linux_kernels.config(
+    name = "gcc_base",
+    compiler = "gcc",
+    fragments = ["//examples/x86_64:base.fragment"],
+    gcc = "@gcc_toolchain_x86_64_16_2_0//:BUILD.bazel",
+    kernel = "kernel_x86_64_6_12",
+    variant = "base",
+)
+linux_kernels.config(
+    name = "clang_debug",
+    compiler = "clang",
+    fragments = [
+        "//examples/x86_64:base.fragment",
+        "//examples/x86_64:debug.fragment",
+    ],
+    kernel = "kernel_x86_64_6_12",
+    variant = "debug",
+)
+
+# x86_64 Linux 6.18 (unified multi-config: Clang base, GCC 16.2.0 base)
+linux_kernels.kernel(
+    name = "kernel_x86_64_6_18",
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    config_name = "clang_base",
+    fragments = ["//examples/x86_64:base.fragment"],
+    kernel_version = "6.18.69",
+    source = "@linux_6_18//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+linux_kernels.config(
+    name = "gcc_base",
+    compiler = "gcc",
+    fragments = ["//examples/x86_64:base.fragment"],
+    gcc = "@gcc_toolchain_x86_64_16_2_0//:BUILD.bazel",
+    kernel = "kernel_x86_64_6_18",
+    variant = "base",
+)
+
+# arm64 Linux 6.12 & 6.18 (KVM hyp/nvhe + pi + Image.gz + DTBs)
+linux_kernels.kernel(
+    name = "kernel_arm64_6_12",
+    arch = "arm64",
+    base_config = "allnoconfig",
+    config_name = "arm64_clang_base",
+    fragments = ["//examples/arm64:base.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "Image.gz", "dtbs"],
+    variant = "base",
+)
+linux_kernels.kernel(
+    name = "kernel_arm64_6_18",
+    arch = "arm64",
+    base_config = "allnoconfig",
+    config_name = "arm64_clang_base",
+    fragments = ["//examples/arm64:base.fragment"],
+    kernel_version = "6.18.69",
+    source = "@linux_6_18//:Makefile",
+    targets = ["vmlinux", "modules", "Image.gz", "dtbs"],
+    variant = "base",
+)
+
+# 32-bit arm Linux 6.12 (zImage + DTBs)
+linux_kernels.kernel(
+    name = "kernel_arm_6_12",
+    arch = "arm",
+    base_config = "allnoconfig",
+    config_name = "arm_clang_base",
+    fragments = ["//examples/arm:base.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "zImage", "dtbs"],
+    variant = "base",
+)
+
+# riscv64 Linux 6.12 (Image + DTBs)
+linux_kernels.kernel(
+    name = "kernel_riscv64_6_12",
+    arch = "riscv64",
+    base_config = "allnoconfig",
+    config_name = "riscv64_clang_base",
+    fragments = ["//examples/riscv64:base.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "Image", "dtbs"],
+    variant = "base",
+)
+
+# Phase 3 Linux 6.12 & 6.18 (BTF + MODVERSIONS genksyms/gendwarfksyms + detached OpenSSL signing)
+linux_kernels.kernel(
+    name = "kernel_p3_6_12",
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    config_name = "clang_btf_modver",
+    fragments = ["//examples/phase3:btf_modver.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+linux_kernels.kernel(
+    name = "kernel_p3_6_18",
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    config_name = "clang_btf_gendwarfksyms",
+    fragments = [
+        "//examples/phase3:btf_modver.fragment",
+        "//examples/phase3:gendwarfksyms.fragment",
+    ],
+    kernel_version = "6.18.69",
+    source = "@linux_6_18//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+
+use_repo(
+    linux_kernels,
+    "kernel_arm64_6_12",
+    "kernel_arm64_6_18",
+    "kernel_arm_6_12",
+    "kernel_p3_6_12",
+    "kernel_p3_6_18",
+    "kernel_riscv64_6_12",
+    "kernel_x86_64_6_12",
+    "kernel_x86_64_6_18",
 )

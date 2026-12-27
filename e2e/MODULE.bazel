@@ -3,9 +3,10 @@ module(
     version = "0.0.0",
 )
 
-# Standalone consumer module verifying Bzlmod repo-mapping hygiene:
+# Standalone consumer module verifying Bzlmod repo-mapping hygiene & zero checked-in rendered files:
 # - Renames llvm -> @hermetic_llvm (no @llvm or @@// leaks!)
-# - Does NOT bazel_dep on openssl, elfutils, zlib, gawk, kmod, pahole, etc.
+# - Does NOT bazel_dep on openssl, elfutils, zlib, gawk, kmod, pahole, rules_python, etc.
+# - Uses reproducible linux_kernels module extension (zero generated files in source tree!)
 bazel_dep(name = "rules_linux", version = "0.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 bazel_dep(name = "platforms", version = "1.1.0")
@@ -33,3 +34,18 @@ linux_source_repository(
     name = "consumer_linux_6_12",
     version = "6.12.123",
 )
+
+linux_kernels = use_extension("@rules_linux//:extensions.bzl", "linux_kernels")
+
+linux_kernels.kernel(
+    name = "e2e_kernel_6_12",
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    config_name = "x86_64_clang",
+    fragments = ["//:qemu_x86_64.fragment"],
+    kernel_version = "6.12.123",
+    source = "@consumer_linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+use_repo(linux_kernels, "e2e_kernel_6_12")

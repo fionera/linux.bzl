@@ -2,7 +2,6 @@ load(
     "//:linux.bzl",
     "linux_cc_module",
     "linux_initramfs",
-    "linux_kernel_sync",
     "linux_modules_install",
 )
 
@@ -10,45 +9,18 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["base.fragment"])
 
-linux_kernel_sync(
-    name = "sync_6_12",
-    configs = {
-        "arm64_clang_base": {
-            "arch": "arm64",
-            "platform": "//platforms:linux_arm64_clang",
-            "base_config": "allnoconfig",
-            "fragments": ["//examples/arm64:base.fragment"],
-            "targets": ["vmlinux", "modules", "Image.gz", "dtbs"],
-            "variant": "base",
-        },
-    },
-    kernel_version = "6.12.123",
-    out_package = "examples/arm64/kernel_6_12",
-    source_repo = "linux_6_12",
-)
-
-linux_kernel_sync(
-    name = "sync_6_18",
-    configs = {
-        "arm64_clang_base": {
-            "arch": "arm64",
-            "platform": "//platforms:linux_arm64_clang",
-            "base_config": "allnoconfig",
-            "fragments": ["//examples/arm64:base.fragment"],
-            "targets": ["vmlinux", "modules", "Image.gz", "dtbs"],
-            "variant": "base",
-        },
-    },
-    kernel_version = "6.18.69",
-    out_package = "examples/arm64/kernel_6_18",
-    source_repo = "linux_6_18",
-)
+alias(name = "kernel_6_12", actual = "@kernel_arm64_6_12//:kernel")
+alias(name = "Image_gz_6_12", actual = "@kernel_arm64_6_12//:Image.gz")
+alias(name = "dtbs_6_12", actual = "@kernel_arm64_6_12//:dtbs")
+alias(name = "kernel_6_18", actual = "@kernel_arm64_6_18//:kernel")
+alias(name = "Image_gz_6_18", actual = "@kernel_arm64_6_18//:Image.gz")
+alias(name = "dtbs_6_18", actual = "@kernel_arm64_6_18//:dtbs")
 
 linux_cc_module(
     name = "ext_mod_a_arm64_6_12",
     hdrs = ["//examples/x86_64/ext_mods:include/ext_mod_a.h"],
     includes = ["../x86_64/ext_mods/include"],
-    kernel = "//examples/arm64/kernel_6_12:kernel",
+    kernel = "@kernel_arm64_6_12//:kernel",
     modname = "ext_mod_a",
     srcs = [
         "//examples/x86_64/ext_mods:ext_mod_a_helper.c",
@@ -58,7 +30,7 @@ linux_cc_module(
 
 linux_cc_module(
     name = "ext_mod_b_arm64_6_12",
-    kernel = "//examples/arm64/kernel_6_12:kernel",
+    kernel = "@kernel_arm64_6_12//:kernel",
     modname = "ext_mod_b",
     srcs = ["//examples/x86_64/ext_mods:ext_mod_b.c"],
     deps = [":ext_mod_a_arm64_6_12"],
@@ -71,7 +43,7 @@ linux_modules_install(
         ":ext_mod_a_arm64_6_12",
         ":ext_mod_b_arm64_6_12",
     ],
-    kernel = "//examples/arm64/kernel_6_12:kernel",
+    kernel = "@kernel_arm64_6_12//:kernel",
     strip_debug = True,
 )
 

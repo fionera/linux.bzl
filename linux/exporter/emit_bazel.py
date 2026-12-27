@@ -77,6 +77,7 @@ def emit_unified_package(
     sync_label: str,
     split_kconfig: bool = True,
     max_config_groups: int = 1536,
+    repo_mode: bool = False,
 ) -> Tuple[str, str]:
     """Merges 1..N config IRs into deterministic (BUILD.bazel, graph_data.bzl) contents."""
     cfg_names = sorted(irs.keys())
@@ -131,8 +132,10 @@ def emit_unified_package(
             return f":{sanitize_target_name(rel)}"
         return f":{sanitize_target_name(rel)}"
 
+    src_repo_pfx = source_repo if source_repo.startswith("@") else f"@{source_repo}"
+
     def src_label(rel: str) -> str:
-        return f"@{source_repo}//:{rel}"
+        return f"{src_repo_pfx}//:{rel}"
 
     # -----------------------------------------------------------------------
     # Lossless Factoring 1: FLAG_GROUPS (base copts without per-TU KBUILD_MOD*)
@@ -283,8 +286,13 @@ def emit_unified_package(
                 base, _ = _split_kbuild_per_file_defines(nd["copts"])
                 intern_flag_group(base)
 
+    _gen_note = (
+        f"rules_linux linux_kernels module extension (@{sync_label})"
+        if repo_mode
+        else f"run `bazel run {sync_label}`"
+    )
     gd_lines: List[str] = [
-        '"""Auto-generated static kernel graph data (DO NOT EDIT — run `bazel run ' + sync_label + '`)."""',
+        '"""Auto-generated static kernel graph data (DO NOT EDIT — ' + _gen_note + ')."""',
         "",
         "FLAG_GROUPS = {",
     ]
@@ -316,7 +324,7 @@ def emit_unified_package(
 
     # Build BUILD.bazel
     b_lines: List[str] = [
-        f'# Auto-generated static Linux kernel build graph (DO NOT EDIT — run `bazel run {sync_label}`).',
+        f'# Auto-generated static Linux kernel build graph (DO NOT EDIT — {_gen_note}).',
         'load("@rules_linux//linux/private:archive.bzl", "kernel_archive")',
         'load("@rules_linux//linux/private:cc_object.bzl", "kernel_cc_object")',
         'load("@rules_linux//linux/private:gen_action.bzl", "kernel_gen_action")',
@@ -344,18 +352,23 @@ def emit_unified_package(
     sha_map = {c: f'"{irs[c]["meta"]["config_sha256"]}"' for c in cfg_names}
     frag_map = {c: _format_list(irs[c]["meta"]["fragments"], "    ") for c in cfg_names}
     base_cfg_map = {c: f'"{irs[c]["meta"]["base_config"]}"' for c in cfg_names}
+    has_bcf = any(irs[c]["meta"].get("base_config_file") for c in cfg_names)
+    bcf_map = {c: (f'"{irs[c]["meta"]["base_config_file"]}"' if irs[c]["meta"].get("base_config_file") else "None") for c in cfg_names}
+    hint_str = f"re-evaluate @{sync_label} (auto-invalidated on fragment edits)" if repo_mode else f"bazel run {sync_label}"
 
     b_lines.append("kernel_kconfig(")
     b_lines.append('    name = "_kconfig",')
     b_lines.append(f'    arch = "{first_meta["arch"]}",')
     b_lines.append(f'    base_config = {_emit_select_expr(base_cfg_map, cfg_metas, single_cfg)},')
+    if has_bcf:
+        b_lines.append(f'    base_config_file = {_emit_select_expr(bcf_map, cfg_metas, single_cfg)},')
     b_lines.append(f'    expected_config_sha256 = {_emit_select_expr(sha_map, cfg_metas, single_cfg)},')
     b_lines.append(f'    fragments = {_emit_select_expr(frag_map, cfg_metas, single_cfg)},')
-    b_lines.append(f'    kconfig_conf = "@{source_repo}//:kconfig_conf",')
-    b_lines.append(f'    kconfig_files = ["@{source_repo}//:kconfig_files"],')
+    b_lines.append(f'    kconfig_conf = "{src_repo_pfx}//:kconfig_conf",')
+    b_lines.append(f'    kconfig_files = ["{src_repo_pfx}//:kconfig_files"],')
     b_lines.append(f'    kernel_version = "{first_meta["kernel_version"]}",')
     b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')
-    b_lines.append(f'    sync_hint = "bazel run {sync_label}",')
+    b_lines.append(f'    sync_hint = "{hint_str}",')
     b_lines.append(")")
     for rel, og in sorted(_KCONFIG_OUTPUT_GROUPS.items()):
         b_lines.append(f'filegroup(name = "_kconfig_{og}", srcs = [":_kconfig"], output_group = "{og}")')
@@ -462,7 +475,7 @@ def emit_unified_package(
                 b_lines.append(f'    apfs_restores = {apfs_s},')
             b_lines.append(f'    out_rel = "{cc_out_rel}",')
             b_lines.append(f'    src = {_emit_select_expr(src_exprs, cfg_metas, single_cfg)},')
-            b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+            b_lines.append(f'    srctree_anchor = "{src_repo_pfx}//:Makefile",')
             if sample["src_tree"] == "src":
                 b_lines.append(f'    src_rel = "{sample["src_rel"]}",')
             b_lines.append(")")
@@ -498,7 +511,7 @@ def emit_unified_package(
                         b_lines.append(f'    gen_deps = {symver_gen_s},')
                     if hdr_s != "[]":
                         b_lines.append(f'    hdrs = {hdr_s},')
-                    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+                    b_lines.append(f'    srctree_anchor = "{src_repo_pfx}//:Makefile",')
                 elif sv_mode == "genksyms":
                     b_lines.append(f'    copts = {_emit_select_expr(copts_exprs, cfg_metas, single_cfg)},')
                     if symver_gen_s != "[]":
@@ -506,7 +519,7 @@ def emit_unified_package(
                     if hdr_s != "[]":
                         b_lines.append(f'    hdrs = {hdr_s},')
                     b_lines.append(f'    src = {_emit_select_expr(src_exprs, cfg_metas, single_cfg)},')
-                    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+                    b_lines.append(f'    srctree_anchor = "{src_repo_pfx}//:Makefile",')
                 b_lines.append(")")
             b_lines.append("")
 
@@ -535,7 +548,7 @@ def emit_unified_package(
             rs_s = _emit_select_expr(rsrcs_exprs, cfg_metas, single_cfg)
             if rs_s != "[]":
                 b_lines.append(f'    srcs = {rs_s},')
-            b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+            b_lines.append(f'    srctree_anchor = "{src_repo_pfx}//:Makefile",')
             b_lines.append(")")
             if has_ot:
                 ot_exprs = {c: _format_list(irs[c]["nodes"].get(tgt, sample).get("objtool_args") or [], "    ") for c in cfg_names}
@@ -596,7 +609,7 @@ def emit_unified_package(
             if sample.get("linux_host"):
                 b_lines.append("    linux_host = True,")
             b_lines.append(f'    out_rels = {_format_list(union_outs, "    ")},')
-            b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+            b_lines.append(f'    srctree_anchor = "{src_repo_pfx}//:Makefile",')
             b_lines.append(")")
             b_lines.append("")
 
@@ -621,9 +634,9 @@ def emit_unified_package(
     b_lines.append("kernel_sdk(")
     b_lines.append('    name = "kernel",')
     b_lines.append(f'    arch = "{first_meta["arch"]}",')
-    b_lines.append(f'    bpftool = "@{source_repo}//:bpftool",')
+    b_lines.append(f'    bpftool = "{src_repo_pfx}//:bpftool",')
     b_lines.append('    compile_commands_manifest = ":compile_commands_manifest.json",')
-    b_lines.append(f'    dtb_headers = ["@{source_repo}//:dtb_headers"],')
+    b_lines.append(f'    dtb_headers = ["{src_repo_pfx}//:dtb_headers"],')
     dtb_s = _emit_select_expr(dtb_exprs, cfg_metas, single_cfg)
     if dtb_s != "[]":
         b_lines.append(f'    dtbs = {dtb_s},')
@@ -670,7 +683,7 @@ def emit_unified_package(
     if first_ir["sdk"].get("has_sign_file"):
         b_lines.append(f'    sign_file = "{obj_dep_label("scripts/sign-file")}",')
     else:
-        b_lines.append(f'    sign_file = "@{source_repo}//:sign_file",')
+        b_lines.append(f'    sign_file = "{src_repo_pfx}//:sign_file",')
     if first_ir["sdk"].get("rust_target_json"):
         b_lines.append(f'    rust_target_json = "{obj_dep_label(first_ir["sdk"]["rust_target_json"])}",')
     if first_ir["sdk"].get("rust_rmetas"):
@@ -681,10 +694,10 @@ def emit_unified_package(
         b_lines.append(f'    rust_generated_rs = {_format_list([obj_dep_label(x) for x in first_ir["sdk"]["rust_generated_rs"]], "    ")},')
     if first_ir["sdk"].get("rust_module_flags"):
         b_lines.append(f'    rust_module_flags = {_format_list([x.replace("\\", "\\\\").replace(chr(34), "\\" + chr(34)) for x in first_ir["sdk"]["rust_module_flags"]], "    ")},')
-    b_lines.append(f'    source_files = ["@{source_repo}//:source"],')
-    b_lines.append(f'    source_headers = ["@{source_repo}//:headers"],')
+    b_lines.append(f'    source_files = ["{src_repo_pfx}//:source"],')
+    b_lines.append(f'    source_headers = ["{src_repo_pfx}//:headers"],')
     b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')
-    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
+    b_lines.append(f'    srctree_anchor = "{src_repo_pfx}//:Makefile",')
     b_lines.append(f'    system_map = "{obj_dep_label("System.map")}",')
     b_lines.append(f'    vmlinux = "{obj_dep_label("vmlinux")}",')
     b_lines.append(")")
@@ -721,8 +734,8 @@ def emit_unified_package(
     b_lines.append('    name = "uapi_headers",')
     b_lines.append(f'    arch = "{first_meta["arch"]}",')
     b_lines.append(f'    srcarch = "{first_meta["srcarch"]}",')
-    b_lines.append(f'    srctree_anchor = "@{source_repo}//:Makefile",')
-    b_lines.append(f'    uapi_files = ["@{source_repo}//:uapi_files"],')
+    b_lines.append(f'    srctree_anchor = "{src_repo_pfx}//:Makefile",')
+    b_lines.append(f'    uapi_files = ["{src_repo_pfx}//:uapi_files"],')
     b_lines.append(")")
     b_lines.append("")
 

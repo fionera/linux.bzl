@@ -1,5 +1,3 @@
-load("//:linux.bzl", "linux_kernel_sync")
-
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
@@ -7,58 +5,9 @@ exports_files([
     "debug.fragment",
 ])
 
-linux_kernel_sync(
-    name = "sync_6_12",
-    configs = {
-        "clang_base": {
-            "platform": "//platforms:linux_x86_64_clang",
-            "base_config": "allnoconfig",
-            "fragments": ["//examples/x86_64:base.fragment"],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "base",
-        },
-        "gcc_base": {
-            "platform": "//platforms:linux_x86_64_gcc",
-            "base_config": "allnoconfig",
-            "fragments": ["//examples/x86_64:base.fragment"],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "base",
-        },
-        "clang_debug": {
-            "platform": "//platforms:linux_x86_64_clang",
-            "base_config": "allnoconfig",
-            "fragments": [
-                "//examples/x86_64:base.fragment",
-                "//examples/x86_64:debug.fragment",
-            ],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "debug",
-        },
-    },
-    kernel_version = "6.12.123",
-    out_package = "examples/x86_64/kernel_6_12",
-    source_repo = "linux_6_12",
-)
-
-linux_kernel_sync(
-    name = "sync_6_18",
-    configs = {
-        "clang_base": {
-            "platform": "//platforms:linux_x86_64_clang",
-            "base_config": "allnoconfig",
-            "fragments": ["//examples/x86_64:base.fragment"],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "base",
-        },
-        "gcc_base": {
-            "platform": "//platforms:linux_x86_64_gcc",
-            "base_config": "allnoconfig",
-            "fragments": ["//examples/x86_64:base.fragment"],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "base",
-        },
-    },
-    kernel_version = "6.18.69",
-    out_package = "examples/x86_64/kernel_6_18",
-    source_repo = "linux_6_18",
-)
+alias(name = "kernel_6_12", actual = "@kernel_x86_64_6_12//:kernel")
+alias(name = "bzImage_6_12", actual = "@kernel_x86_64_6_12//:bzImage")
+alias(name = "vmlinux_6_12", actual = "@kernel_x86_64_6_12//:vmlinux")
+alias(name = "kernel_6_18", actual = "@kernel_x86_64_6_18//:kernel")
+alias(name = "bzImage_6_18", actual = "@kernel_x86_64_6_18//:bzImage")
+alias(name = "vmlinux_6_18", actual = "@kernel_x86_64_6_18//:vmlinux")

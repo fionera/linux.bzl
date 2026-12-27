@@ -1,6 +1,7 @@
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "bootstrap_trace_tools.py",
     "emit_bazel.py",
     "emit_compile_commands.py",
     "emit_rust_project.py",

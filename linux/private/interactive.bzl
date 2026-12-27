@@ -4,11 +4,12 @@ load("//linux:providers.bzl", "KernelConfigInfo", "KernelSdkInfo", "LinuxKernelI
 load("//linux/private:ext_rust_module.bzl", "KernelRustModuleInfo")
 load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
 load("//linux/toolchains:cc_adapter.bzl", "add_host_tool_shims", "build_target_cc_wrapper_body", "resolve_target_cc")
+load("//linux/toolchains:defs.bzl", "ExecPyInfo")
 load("//linux/toolchains:exec_groups.bzl", "LINUX_HOST_EXEC_GROUPS")
 
 def _linux_rust_project_impl(ctx):
     sdk = ctx.attr.kernel[KernelSdkInfo]
-    py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    py_tc = ctx.attr._exec_py[ExecPyInfo]
     rust_tc = ctx.toolchains["//linux/toolchains:rust_toolchain_type"]
 
     rsdk = sdk.rust_sdk
@@ -81,9 +82,13 @@ linux_rust_project = rule(
             default = Label("//linux/exporter:emit_rust_project.py"),
             allow_single_file = True,
         ),
+        "_exec_py": attr.label(
+            default = Label("//linux/toolchains:exec_py"),
+            providers = [ExecPyInfo],
+            cfg = "exec",
+        ),
     },
     toolchains = [
-        "@rules_python//python:toolchain_type",
         config_common.toolchain_type("//linux/toolchains:rust_toolchain_type", mandatory = False),
     ],
     doc = "Zero-shell runnable target generating rust-project.json for rust-analyzer.",

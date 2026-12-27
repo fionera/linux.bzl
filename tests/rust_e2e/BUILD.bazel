@@ -56,7 +56,7 @@ filegroup(
 
 rust_sdk_shim(
     name = "kernel_with_rust_sdk",
-    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    kernel = "@kernel_x86_64_6_12//:kernel",
     rmetas = [":mock_kernel_rmeta"],
 )
 

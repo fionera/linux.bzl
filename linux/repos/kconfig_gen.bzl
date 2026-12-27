@@ -1,3 +1,5 @@
+load("//linux/toolchains:defs.bzl", "ExecPyInfo")
+
 """Zero-shell Flex/Bison action rules using @rules_flex and @rules_bison toolchains."""
 
 def _linux_bison_impl(ctx):
@@ -75,7 +77,7 @@ linux_flex = rule(
 )
 
 def _linux_bpf_helper_defs_impl(ctx):
-    py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    py_tc = ctx.attr._exec_py[ExecPyInfo]
     args = ctx.actions.args()
     args.add("--stdout", ctx.outputs.out.path)
     args.add("--")
@@ -106,6 +108,10 @@ linux_bpf_helper_defs = rule(
             executable = True,
             cfg = "exec",
         ),
+        "_exec_py": attr.label(
+            default = Label("//linux/toolchains:exec_py"),
+            providers = [ExecPyInfo],
+            cfg = "exec",
+        ),
     },
-    toolchains = ["@rules_python//python:toolchain_type"],
 )

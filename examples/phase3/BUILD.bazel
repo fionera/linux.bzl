@@ -2,7 +2,6 @@ load(
     "//:linux.bzl",
     "linux_cc_module",
     "linux_kbuild_module",
-    "linux_kernel_sync",
     "linux_modules_install",
     "linux_sign_module",
 )
@@ -16,49 +15,15 @@ exports_files([
     "certs/dev_cert.x509",
 ])
 
-# Linux 6.12: BTF (pahole 1.31 + resolve_btfids) + CONFIG_MODVERSIONS (genksyms) + CONFIG_MODULE_SIG (detached)
-linux_kernel_sync(
-    name = "sync_6_12",
-    configs = {
-        "clang_btf_modver": {
-            "platform": "//platforms:linux_x86_64_clang",
-            "base_config": "allnoconfig",
-            "fragments": ["//examples/phase3:btf_modver.fragment"],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "base",
-        },
-    },
-    kernel_version = "6.12.123",
-    out_package = "examples/phase3/kernel_6_12",
-    source_repo = "linux_6_12",
-)
-
-# Linux 6.18: BTF (pahole 1.31 + resolve_btfids) + CONFIG_MODVERSIONS + CONFIG_GENDWARFKSYMS (libdw!)
-linux_kernel_sync(
-    name = "sync_6_18",
-    configs = {
-        "clang_btf_gendwarfksyms": {
-            "platform": "//platforms:linux_x86_64_clang",
-            "base_config": "allnoconfig",
-            "fragments": [
-                "//examples/phase3:btf_modver.fragment",
-                "//examples/phase3:gendwarfksyms.fragment",
-            ],
-            "targets": ["vmlinux", "modules", "bzImage"],
-            "variant": "base",
-        },
-    },
-    kernel_version = "6.18.69",
-    out_package = "examples/phase3/kernel_6_18",
-    source_repo = "linux_6_18",
-)
+alias(name = "kernel_6_12", actual = "@kernel_p3_6_12//:kernel")
+alias(name = "kernel_6_18", actual = "@kernel_p3_6_18//:kernel")
 
 # Chained out-of-tree modules on 6.12 (genksyms CRCs + external BTF distilled_base!)
 linux_cc_module(
     name = "ext_mod_a_6_12",
     hdrs = ["//examples/x86_64/ext_mods:include/ext_mod_a.h"],
     includes = ["../x86_64/ext_mods/include"],
-    kernel = "//examples/phase3/kernel_6_12:kernel",
+    kernel = "@kernel_p3_6_12//:kernel",
     modname = "ext_mod_a",
     srcs = [
         "//examples/x86_64/ext_mods:ext_mod_a_helper.c",
@@ -68,7 +33,7 @@ linux_cc_module(
 
 linux_cc_module(
     name = "ext_mod_b_6_12",
-    kernel = "//examples/phase3/kernel_6_12:kernel",
+    kernel = "@kernel_p3_6_12//:kernel",
     modname = "ext_mod_b",
     srcs = ["//examples/x86_64/ext_mods:ext_mod_b.c"],
     deps = [":ext_mod_a_6_12"],
@@ -79,7 +44,7 @@ linux_sign_module(
     name = "ext_mod_a_6_12_signed",
     certificate = "certs/dev_cert.x509",
     hash_algo = "sha512",
-    kernel = "//examples/phase3/kernel_6_12:kernel",
+    kernel = "@kernel_p3_6_12//:kernel",
     module = ":ext_mod_a_6_12",
     private_key = "certs/dev_key.pem",
 )
@@ -88,7 +53,7 @@ linux_sign_module(
 linux_kbuild_module(
     name = "legacy_drv_6_12",
     kbuild_dir = "legacy_drv",
-    kernel = "//examples/phase3/kernel_6_12:kernel",
+    kernel = "@kernel_p3_6_12//:kernel",
     outs = ["legacy_drv.ko"],
     srcs = [
         "legacy_drv/Kbuild",
@@ -106,7 +71,7 @@ linux_modules_install(
         ":ext_mod_b_6_12",
         ":legacy_drv_6_12",
     ],
-    kernel = "//examples/phase3/kernel_6_12:kernel",
+    kernel = "@kernel_p3_6_12//:kernel",
 )
 
 # Chained out-of-tree modules on 6.18 (gendwarfksyms CRCs + external BTF distilled_base!)
@@ -114,7 +79,7 @@ linux_cc_module(
     name = "ext_mod_a_6_18",
     hdrs = ["//examples/x86_64/ext_mods:include/ext_mod_a.h"],
     includes = ["../x86_64/ext_mods/include"],
-    kernel = "//examples/phase3/kernel_6_18:kernel",
+    kernel = "@kernel_p3_6_18//:kernel",
     modname = "ext_mod_a",
     srcs = [
         "//examples/x86_64/ext_mods:ext_mod_a_helper.c",
@@ -124,7 +89,7 @@ linux_cc_module(
 
 linux_cc_module(
     name = "ext_mod_b_6_18",
-    kernel = "//examples/phase3/kernel_6_18:kernel",
+    kernel = "@kernel_p3_6_18//:kernel",
     modname = "ext_mod_b",
     srcs = ["//examples/x86_64/ext_mods:ext_mod_b.c"],
     deps = [":ext_mod_a_6_18"],

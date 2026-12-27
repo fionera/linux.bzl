@@ -24,8 +24,8 @@ jobs:
           (cd bazel-bin/tests/runner_test.runfiles/_main && env -i PATH=/none BAZEL_SH=/none ./tests/runner_test)
           env -i PATH=/none BAZEL_SH=/none bazel-bin/examples/phase5/boot_test_6_12
           (cd bazel-bin/tests/artifact_verify_test.runfiles/_main && env -i PATH=/none BAZEL_SH=/none ./tests/artifact_verify_test \
-            --bzimage examples/x86_64/kernel_6_12/obj/arch/x86/boot/bzImage \
-            --vmlinux-btf examples/phase3/kernel_6_12/obj/vmlinux \
+            --bzimage ../+linux_kernels+kernel_x86_64_6_12/obj/arch/x86/boot/bzImage \
+            --vmlinux-btf ../+linux_kernels+kernel_p3_6_12/obj/vmlinux \
             --signed-ko examples/phase3/ext_mod_a_6_12_signed/ext_mod_a.ko \
             --initramfs examples/x86_64/packaging/initramfs_6_12_raw.cpio \
             --modules-tree examples/phase3/modules_tree_p3_6_12)
@@ -33,8 +33,8 @@ jobs:
       - name: Wave 1 (UAPI CcInfo, DDK, eBPF CO-RE, compile_commands, Gateways) & Multi-Arch Matrix
         run: |
           env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build //examples/wave1:all
-          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build --config=arm_clang //examples/arm/kernel_6_12:zImage //examples/arm/kernel_6_12:dtbs
-          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build --config=riscv64_clang //examples/riscv64/kernel_6_12:Image //examples/riscv64/kernel_6_12:dtbs
+          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build --config=arm_clang @kernel_arm_6_12//:zImage @kernel_arm_6_12//:dtbs
+          env -i HOME=/tmp/rl_ci_home PATH=/none BAZEL_SH=/none /usr/local/bin/bazel build --config=riscv64_clang @kernel_riscv64_6_12//:Image @kernel_riscv64_6_12//:dtbs
 
       - name: Strict Zero-Shell aquery Audit & Input-Fanout Report
         run: |

@@ -8,7 +8,6 @@ LINUX_HOST_TOOLCHAINS = [
     "@rules_m4//m4:toolchain_type",
     "@rules_flex//flex:toolchain_type",
     "@rules_bison//bison:toolchain_type",
-    "@rules_python//python:toolchain_type",
     config_common.toolchain_type("//linux/toolchains:rust_toolchain_type", mandatory = False),
 ]
 
