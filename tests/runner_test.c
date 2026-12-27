@@ -399,6 +399,35 @@ static void test_kunit_ktap_and_oops_detection(
     printf("PASS: test_kunit_ktap_and_oops_detection\n");
 }
 
+
+static void test_exec_runner_path_mapping_flags(const char *exec_runner, const char *toybox, const char *tmpdir) {
+    char src_f[PATH_MAX], dst_f[PATH_MAX], marker_f[PATH_MAX];
+    snprintf(src_f, sizeof(src_f), "%s/pm_src.bin", tmpdir);
+    snprintf(dst_f, sizeof(dst_f), "%s/pm_obj/sub/dir/out.o", tmpdir);
+    snprintf(marker_f, sizeof(marker_f), "%s/pm_obj/sub/dir/out.o", tmpdir);
+
+    FILE *f = fopen(src_f, "wb"); assert(f);
+    fputs("PATH_MAP_PAYLOAD", f);
+    fclose(f);
+
+    /* Derive chdir from --out + --out-rel, create parent dir via --mkdir-parent, copy via --copy-in-pair,
+       then run toybox `test -f sub/dir/out.o` from inside derived chdir! */
+    char *argv[] = {
+        (char *)exec_runner,
+        "--out", dst_f,
+        "--out-rel", "sub/dir/out.o",
+        "--mkdir-parent", dst_f,
+        "--copy-in-pair", src_f, dst_f,
+        "--", (char *)toybox, "test", "-f", "sub/dir/out.o", NULL,
+    };
+    assert(run_cmd(argv) == 0);
+    size_t n = 0;
+    char *got = read_all(marker_f, &n);
+    assert(n == strlen("PATH_MAP_PAYLOAD") && memcmp(got, "PATH_MAP_PAYLOAD", n) == 0);
+    free(got);
+    printf("PASS: test_exec_runner_path_mapping_flags\n");
+}
+
 int main(void) {
     char tmpdir[] = "/tmp/rl_runner_test_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
@@ -423,6 +452,7 @@ int main(void) {
 
     test_exec_runner_sha256_gate(exec_runner, toybox, tmpdir);
     test_exec_runner_fragment_verification(exec_runner, toybox, tmpdir);
+    test_exec_runner_path_mapping_flags(exec_runner, toybox, tmpdir);
     test_cc_runner_apfs_restore_and_rustc_depinfo(cc_runner, bash_bin, tmpdir);
     test_initramfs_builder_determinism(initramfs_builder, tmpdir);
     char cwd[PATH_MAX], abs_bash[PATH_MAX];

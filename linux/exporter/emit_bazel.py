@@ -123,7 +123,7 @@ def emit_unified_package(
     source_repo: str,
     sync_label: str,
     split_kconfig: bool = True,
-    max_config_groups: int = 1536,
+    max_config_groups: int = 4096,
     repo_mode: bool = False,
     compact_threshold: int = 2000,
 ) -> Tuple[str, str]:
@@ -214,7 +214,11 @@ def emit_unified_package(
                     hdr_freq[h] += 1
 
     n_cc = len(all_cc_hdr_sets)
-    compact_mode = n_cc > compact_threshold
+    max_cc_per_cfg = max(
+        (sum(1 for nd in irs[c]["nodes"].values() if nd["kind"] == "cc_object") for c in cfg_names),
+        default=0,
+    )
+    compact_mode = max_cc_per_cfg > compact_threshold
 
     hdr_groups: Dict[str, List[str]] = {}
     hdr_to_group: Dict[str, str] = {}
@@ -270,7 +274,7 @@ def emit_unified_package(
             assert recon == hset, f"Lossless HDR_GROUP reconstruction failed: diff={recon ^ hset}"
         else:
             assert hset.issubset(recon), f"HDR_GROUP missing headers: {hset - recon}"
-        return [f":_{g}" for g in sorted(used_groups)], [src_label(h) for h in direct]
+        return [f":_{g}" for g in sorted(used_groups, key=lambda g: (hdr_groups[g][0], g))], [src_label(h) for h in direct]
 
     # -----------------------------------------------------------------------
     # Lossless Factoring 3: CONFIG_GROUPS (fixdep-style per-symbol autoconf.h split)
@@ -280,7 +284,7 @@ def emit_unified_package(
     config_bundles: Dict[str, List[str]] = {}
     cg_to_bundle: Dict[str, str] = {}
     exact_config_groups = True
-    eff_max_config_groups = min(max_config_groups, 256) if compact_mode else max_config_groups
+    eff_max_config_groups = min(max_config_groups, 256) if (compact_mode and len(cfg_names) == 1) else max_config_groups
     if split_kconfig:
         sym_occ: Dict[str, List[int]] = {}
         tu_idx = 0
@@ -328,7 +332,7 @@ def emit_unified_package(
 
         # For large kernels, group the fine-grained _cg_xxxx targets into ~16 _cb_xx filegroups so
         # BUILD.bazel stays tiny while kbuild_cc_runner still receives & fixdep-prunes individual .h files!
-        if compact_mode and len(config_groups) > 16:
+        if compact_mode and len(cfg_names) == 1 and len(config_groups) > 16:
             cg_keys = sorted(config_groups.keys())
             bsize = max(2, (len(cg_keys) + 15) // 16)
             for i in range(0, len(cg_keys), bsize):
@@ -1095,7 +1099,7 @@ def emit_split_packages(
     source_repo: str,
     sync_label: str,
     split_kconfig: bool = True,
-    max_config_groups: int = 1536,
+    max_config_groups: int = 4096,
     repo_mode: bool = True,
     compact_threshold: int = 2000,
     max_pkg_targets: int = 800,
@@ -1231,7 +1235,11 @@ def emit_split_packages(
             env_groups[gid] = dict(ekey)
 
     n_cc = len(all_cc_hdr_sets)
-    compact_mode = n_cc > compact_threshold
+    max_cc_per_cfg = max(
+        (sum(1 for nd in irs[c]["nodes"].values() if nd["kind"] == "cc_object") for c in cfg_names),
+        default=0,
+    )
+    compact_mode = max_cc_per_cfg > compact_threshold
 
     hdr_groups: Dict[str, List[str]] = {}
     hdr_to_group: Dict[str, str] = {}
@@ -1283,14 +1291,14 @@ def emit_split_packages(
             assert recon == hset, f"Lossless HDR_GROUP reconstruction failed: diff={recon ^ hset}"
         else:
             assert hset.issubset(recon), f"HDR_GROUP missing headers: {hset - recon}"
-        return [f"//_groups:_{g}" for g in sorted(used_groups)], [src_label(h) for h in direct]
+        return [f"//_groups:_{g}" for g in sorted(used_groups, key=lambda g: (hdr_groups[g][0], g))], [src_label(h) for h in direct]
 
     config_groups: Dict[str, List[str]] = {}
     sym_to_cgroup: Dict[str, str] = {}
     config_bundles: Dict[str, List[str]] = {}
     cg_to_bundle: Dict[str, str] = {}
     exact_config_groups = True
-    eff_max_config_groups = min(max_config_groups, 256) if compact_mode else max_config_groups
+    eff_max_config_groups = min(max_config_groups, 256) if (compact_mode and len(cfg_names) == 1) else max_config_groups
     if split_kconfig:
         sym_occ: Dict[str, List[int]] = {}
         tu_idx = 0
@@ -1335,7 +1343,7 @@ def emit_split_packages(
                 config_groups[gid] = slist
                 for sym in slist:
                     sym_to_cgroup[sym] = gid
-        if compact_mode and len(config_groups) > 16:
+        if compact_mode and len(cfg_names) == 1 and len(config_groups) > 16:
             cg_keys = sorted(config_groups.keys())
             bsize = max(2, (len(cg_keys) + 15) // 16)
             for i in range(0, len(cg_keys), bsize):

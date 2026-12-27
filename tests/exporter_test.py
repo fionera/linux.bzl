@@ -709,5 +709,51 @@ CONFIG_PLAIN=m
             self.assertNotIn(r"\340\004\000\000", lz4_cmd)
             self.assertIn("wc -c", lz4_cmd)
 
+
+    def test_multiconfig_per_config_compact_mode_and_exact_config_groups(self):
+        # 3 configs x 4 TUs each = 12 total TUs (> compact_threshold=10 if summed!),
+        # but max_cc_per_cfg = 4 <= 10, so compact_mode must stay False and CONFIG_GROUPS must be 100% lossless
+        # without CONFIG_BUNDLES!
+        def _mk_ir(variant, extra_sym=None):
+            nodes = {}
+            for i in range(4):
+                syms = ["64BIT", "PRINTK", f"SYM_{i}"]
+                if extra_sym and i == 0:
+                    syms.append(extra_sym)
+                nodes[f"mm/t{i}.o"] = {
+                    "kind": "cc_object", "src_tree": "src", "src_rel": f"mm/t{i}.c",
+                    "copts": ["-O2"], "src_hdrs": ["include/linux/z.h", f"include/linux/a{i}.h"],
+                    "gen_deps": ["include/generated/autoconf.h"],
+                    "src_incbins": [], "gen_incbins": [], "config_syms": syms, "objtool_args": None,
+                }
+            nodes["vmlinux"] = {"kind": "gen_action", "cmds": ["true"], "env": {}, "src_deps": [], "gen_deps": list(nodes.keys()), "out_rels": ["vmlinux"]}
+            return {
+                "meta": {
+                    "arch": "x86_64", "srcarch": "x86", "kernel_version": "6.12.123",
+                    "compiler": "clang" if variant != "gcc" else "gcc",
+                    "variant": "debug" if extra_sym else "base",
+                    "base_config": "allnoconfig", "fragments": [], "config_sha256": "0" * 64,
+                    "boot_image_rel": "vmlinux",
+                },
+                "nodes": nodes, "aliases": {}, "in_tree_kos": [], "in_tree_dtbs": [],
+                "sdk": {"module_c_flags": [], "module_a_flags": [], "module_ld_flags": [], "module_objtool_flags": [], "generated_headers": [], "modpost_flags": ["-M"]},
+            }
+
+        irs = {
+            "clang_base": _mk_ir("base"),
+            "gcc_base": _mk_ir("gcc"),
+            "clang_debug": _mk_ir("debug", extra_sym="IKCONFIG_PROC"),
+        }
+        files = emit_bazel.emit_split_packages(
+            irs, "@@src", "k_multi", split_kconfig=True, repo_mode=True, compact_threshold=10,
+        )
+        kc = files["obj/kconfig_groups.bzl"]
+        self.assertNotIn("CONFIG_BUNDLES", kc)
+        # IKCONFIG_PROC must be isolated in its own exact 1-symbol class, never bucketed with SYM_1..3!
+        self.assertIn('["IKCONFIG_PROC"]', kc)
+        # mm/t1.o (which doesn't reference IKCONFIG_PROC) must NOT have a select() on config_deps
+        mm_build = files.get("obj/mm/BUILD.bazel", files["obj/BUILD.bazel"])
+        self.assertNotIn("_cb_all", mm_build)
+
 if __name__ == "__main__":
     unittest.main()

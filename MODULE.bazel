@@ -277,6 +277,33 @@ linux_kernels.kernel(
     variant = "base",
 )
 
+# Two separate linux_kernels.kernel repos sharing a cache_group (cross-repo .o / objtool / .a cache sharing!)
+linux_kernels.kernel(
+    name = "kernel_cg_base_6_12",
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    cache_group = "x86_64_6_12_shared",
+    config_name = "clang",
+    fragments = ["//examples/x86_64:base.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+)
+linux_kernels.kernel(
+    name = "kernel_cg_debug_6_12",
+    arch = "x86_64",
+    base_config = "allnoconfig",
+    cache_group = "x86_64_6_12_shared",
+    config_name = "clang",
+    fragments = [
+        "//examples/x86_64:base.fragment",
+        "//examples/x86_64:debug.fragment",
+    ],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+)
+
 use_repo(
     linux_kernels,
     "kernel_arm64_6_12",
@@ -285,6 +312,8 @@ use_repo(
     "kernel_p3_6_12",
     "kernel_p3_6_18",
     "kernel_riscv64_6_12",
+    "kernel_cg_base_6_12",
+    "kernel_cg_debug_6_12",
     "kernel_x86_64_6_12",
     "kernel_x86_64_6_18",
     "kernel_x86_64_allmod_6_12",

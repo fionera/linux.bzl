@@ -1,4 +1,4 @@
-"""Zero-shell thin archive rule propagating transitive .o files for sandbox visibility."""
+"""Zero-shell thin archive rule propagating transitive .o files with path-mapping cache sharing."""
 
 load("//linux:providers.bzl", "KernelArchiveInfo")
 load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "declare_obj_file", "relative_path")
@@ -31,9 +31,10 @@ def _kernel_archive_impl(ctx):
                 member_rels.append(relative_path(objtree_root, f.path))
 
     args = ctx.actions.args()
-    args.add("--chdir", objtree_root)
-    args.add("--unlink", out_a.path)
-    args.add("--mkdir", out_a.dirname)
+    args.add("--out", out_a)
+    args.add("--out-rel", out_rel)
+    args.add("--unlink", out_a)
+    args.add("--mkdir-parent", out_a)
     for k, v in REPRODUCIBLE_ENV.items():
         args.add("--env", k + "=" + v)
     args.add("--")
@@ -50,6 +51,7 @@ def _kernel_archive_impl(ctx):
         inputs = all_inputs,
         outputs = [out_a],
         arguments = [args],
+        execution_requirements = {"supports-path-mapping": "1"},
         mnemonic = "KernelArchive",
         progress_message = "AR " + out_rel,
         use_default_shell_env = False,

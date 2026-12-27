@@ -332,10 +332,12 @@ def build_host_cc_wrapper_body(exec_cc, extra_inc_dirs = [], extra_libs = [], li
         return " ".join(['"$RL_EXECROOT/' + p + '"' for p in paths])
     lines = [
         'COMPILE_ONLY=0',
+        'IS_PREPROC=0',
         'NEW_ARGS=()',
         'for a in "$@"; do',
         '  case "$a" in',
-        '    -c|-E|-S) COMPILE_ONLY=1; NEW_ARGS+=("$a") ;;',
+        '    -E) COMPILE_ONLY=1; IS_PREPROC=1; NEW_ARGS+=("$a") ;;',
+        '    -c|-S) COMPILE_ONLY=1; NEW_ARGS+=("$a") ;;',
     ]
     for flag_name, paths in sorted(lm.items()):
         if paths:
@@ -348,10 +350,16 @@ def build_host_cc_wrapper_body(exec_cc, extra_inc_dirs = [], extra_libs = [], li
         'LDFLAGS_ARR=(' + " ".join(['"' + x.replace('"', '\\"') + '"' for x in lf]) + ')',
         'EXTRASYS_ARR=(' + " ".join(['"' + x.replace('"', '\\"') + '"' for x in extra_sys]) + ')',
         'EXTRALIBS_ARR=(' + " ".join(['"' + x.replace('"', '\\"') + '"' for x in extra_l]) + ')',
+        'REPRO_ARR=()',
+        'if [ "$IS_PREPROC" = "0" ]; then',
+        '  REPRO_ARR+=("-g0" "-fdebug-compilation-dir=.")',
+        'fi',
+        '[ -n "${RL_OBJTREE:-}" ] && REPRO_ARR+=("-ffile-prefix-map=${RL_OBJTREE}/=./" "-ffile-prefix-map=${RL_OBJTREE}=.")',
+        '[ -n "${RL_EXECROOT:-}" ] && REPRO_ARR+=("-ffile-prefix-map=${RL_EXECROOT}/=")',
         'if [ "$COMPILE_ONLY" = "1" ]; then',
-        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "${NEW_ARGS[@]}" "${EXTRASYS_ARR[@]}" -Wno-unknown-warning-option',
+        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "${NEW_ARGS[@]}" "${REPRO_ARR[@]}" "${EXTRASYS_ARR[@]}" -Wno-unknown-warning-option',
         'else',
-        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "${LDFLAGS_ARR[@]}" "${NEW_ARGS[@]}" "${EXTRASYS_ARR[@]}" -Wno-unknown-warning-option "${EXTRALIBS_ARR[@]}" -lpthread -ldl',
+        '  exec "$RL_EXECROOT/' + exec_cc.cc + '" "${CFLAGS_ARR[@]}" "${LDFLAGS_ARR[@]}" "${NEW_ARGS[@]}" "${REPRO_ARR[@]}" "${EXTRASYS_ARR[@]}" -Wno-unknown-warning-option "${EXTRALIBS_ARR[@]}" -lpthread -ldl',
         'fi',
     ])
     return "\n".join(lines)

@@ -90,7 +90,9 @@ def _kernel_cc_object_impl(ctx):
         cfg_args = ctx.actions.args()
         cfg_args.use_param_file("--config-frags-file=%s", use_always = True)
         cfg_args.set_param_file_format("multiline")
-        cfg_args.add_all(config_depset)
+        # Sort per-symbol headers canonically by basename ('_preamble.h' < 's_<SYM>.h')
+        # so CONFIG_GROUPS renumbering or re-grouping never alters param-file bytes or ActionDigest.
+        cfg_args.add_all(sorted(config_depset.to_list(), key = lambda f: f.basename))
         action_args.append(cfg_args)
 
     cc_args = ctx.actions.args()

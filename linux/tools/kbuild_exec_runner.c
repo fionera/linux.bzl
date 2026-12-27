@@ -312,6 +312,9 @@ static int copy_file_raw(const char *src, const char *dst) {
 
 int main(int argc, char **argv) {
     const char *chdir_rel = NULL;
+    const char *out_path = NULL;
+    const char *out_rel = NULL;
+    char derived_chdir[PATH_MAX] = "";
     const char *stdout_path = NULL;
     const char *stdin_path = NULL;
     const char *verify_file = NULL;
@@ -324,13 +327,19 @@ int main(int argc, char **argv) {
     const char *multicalls[64]; int n_multicalls = 0;
     const char *envs[256]; int n_envs = 0;
     const char *copies_in[64]; int n_copies_in = 0;
+    const char *copy_pair_src[64]; const char *copy_pair_dst[64]; int n_copy_pairs = 0;
     const char *copies_out[64]; int n_copies_out = 0;
     const char *unlinks[64]; int n_unlinks = 0;
+    const char *mkdir_parents[64]; int n_mkdir_parents = 0;
 
     int sep = -1;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--") == 0) { sep = i; break; }
         else if (strcmp(argv[i], "--chdir") == 0 && i + 1 < argc) chdir_rel = argv[++i];
+        else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
+        else if (strcmp(argv[i], "--out-rel") == 0 && i + 1 < argc) out_rel = argv[++i];
+        else if (strcmp(argv[i], "--mkdir-parent") == 0 && i + 1 < argc && n_mkdir_parents < 64) mkdir_parents[n_mkdir_parents++] = argv[++i];
+        else if (strcmp(argv[i], "--copy-in-pair") == 0 && i + 2 < argc && n_copy_pairs < 64) { copy_pair_src[n_copy_pairs] = argv[++i]; copy_pair_dst[n_copy_pairs] = argv[++i]; n_copy_pairs++; }
         else if (strcmp(argv[i], "--stdout") == 0 && i + 1 < argc) stdout_path = argv[++i];
         else if (strcmp(argv[i], "--stdin") == 0 && i + 1 < argc) stdin_path = argv[++i];
         else if (strcmp(argv[i], "--verify-autoconf") == 0 && i + 2 < argc) { verify_file = argv[++i]; verify_sha = argv[++i]; }
@@ -355,9 +364,29 @@ int main(int argc, char **argv) {
     char cwd[PATH_MAX];
     if (!getcwd(cwd, sizeof(cwd))) { perror("getcwd"); return 1; }
 
+    if (!chdir_rel && out_path && out_rel && *out_rel) {
+        size_t ol = strlen(out_path), rl = strlen(out_rel);
+        if (ol > rl + 1 && out_path[ol - rl - 1] == '/' && strcmp(out_path + ol - rl, out_rel) == 0) {
+            size_t dl = ol - rl - 1;
+            if (dl < sizeof(derived_chdir)) {
+                memcpy(derived_chdir, out_path, dl);
+                derived_chdir[dl] = '\0';
+                chdir_rel = derived_chdir;
+            }
+        }
+    }
+
     for (int i = 0; i < n_mkdirs; i++) mkdir_p(mkdirs[i]);
+    for (int i = 0; i < n_mkdir_parents; i++) mkdir_parent(mkdir_parents[i]);
     for (int i = 0; i < n_unlinks; i++) unlink(unlinks[i]);
     if (chdir_rel && *chdir_rel) mkdir_p(chdir_rel);
+
+    for (int i = 0; i < n_copy_pairs; i++) {
+        if (copy_file_raw(copy_pair_src[i], copy_pair_dst[i]) != 0) {
+            fprintf(stderr, "kbuild_exec_runner: copy-in-pair %s -> %s failed\n", copy_pair_src[i], copy_pair_dst[i]);
+            return 1;
+        }
+    }
 
     for (int i = 0; i < n_copies_in; i++) {
         const char *eq = strchr(copies_in[i], '=');

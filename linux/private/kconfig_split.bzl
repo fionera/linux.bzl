@@ -1,4 +1,4 @@
-"""Zero-shell fixdep-style per-symbol Kconfig header splitter (include/config/split/*.h)."""
+"""Zero-shell fixdep-style per-symbol Kconfig header splitter (include/config/split/s_<SYM>.h)."""
 
 load("//linux/private:reproducibility.bzl", "declare_obj_file")
 
@@ -8,13 +8,27 @@ def _kernel_kconfig_split_impl(ctx):
     outputs = [preamble]
     out_groups = {"_preamble": depset([preamble])}
 
+    # Declare one stable per-symbol header `include/config/split/s_<SYM>.h` for every
+    # unique referenced Kconfig symbol while keeping OutputGroupInfo keyed by group ID (`gid`).
+    # Because Bazel flattens filegroups into underlying File paths when hashing ActionDigest:
+    #   - Renumbering or splitting/merging CONFIG_GROUPS across re-traces never changes File paths
+    #   - No two unrelated Kconfig symbols ever share a physical .h file (zero hash-bucket collisions)
+    all_syms = {}
+    for gid in sorted(ctx.attr.groups.keys()):
+        for sym in ctx.attr.groups[gid]:
+            all_syms[sym] = True
+
+    sym_files = {}
     manifest_lines = []
+    for sym in sorted(all_syms.keys()):
+        out_f = declare_obj_file(ctx, "include/config/split/s_" + sym + ".h", obj_prefix)
+        sym_files[sym] = out_f
+        outputs.append(out_f)
+        manifest_lines.append("s_" + sym + " " + sym)
+
     for gid in sorted(ctx.attr.groups.keys()):
         syms = ctx.attr.groups[gid]
-        out_f = declare_obj_file(ctx, "include/config/split/" + gid + ".h", obj_prefix)
-        outputs.append(out_f)
-        out_groups[gid] = depset([out_f])
-        manifest_lines.append(gid + (" " + " ".join(syms) if syms else ""))
+        out_groups[gid] = depset([sym_files[s] for s in syms])
 
     manifest = ctx.actions.declare_file(ctx.label.name + "_manifest.txt")
     ctx.actions.write(
@@ -33,7 +47,10 @@ def _kernel_kconfig_split_impl(ctx):
         outputs = outputs,
         arguments = [args],
         mnemonic = "KernelKconfigSplit",
-        progress_message = "Splitting Kconfig autoconf.h into {} symbol groups".format(len(ctx.attr.groups)),
+        progress_message = "Splitting Kconfig autoconf.h into {} per-symbol headers ({} groups)".format(
+            len(sym_files),
+            len(ctx.attr.groups),
+        ),
         use_default_shell_env = False,
     )
 
@@ -54,5 +71,5 @@ kernel_kconfig_split = rule(
             cfg = "exec",
         ),
     },
-    doc = "Splits include/generated/autoconf.h into deterministic per-symbol-group headers for fine-grained Bazel incremental caching.",
+    doc = "Splits include/generated/autoconf.h into deterministic per-symbol headers for fine-grained Bazel local & remote caching.",
 )

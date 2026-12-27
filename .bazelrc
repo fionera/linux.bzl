@@ -1,5 +1,6 @@
 # Strict zero-shell hermeticity: zero PATH / BAZEL_SH leakage!
 common --incompatible_strict_action_env
+common --incompatible_exclude_starlark_flags_from_exec_config
 build --shell_executable=/none
 build --action_env=PATH=/none
 build --host_action_env=PATH=/none

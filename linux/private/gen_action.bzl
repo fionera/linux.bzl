@@ -118,6 +118,7 @@ def _kernel_gen_action_impl(ctx):
     bison_data = bison_tc.bison_env.get("BISON_PKGDATADIR", bison_tc.bison_tool.executable.dirname.rsplit("/", 1)[0] + "/data")
     script_lines = [
         "set -e",
+        'export RL_OBJTREE="$PWD"',
         'export BISON_PKGDATADIR="$RL_EXECROOT/' + bison_data + '"',
         'export M4="$RL_EXECROOT/' + m4_tc.m4_tool.executable.path + '"',
     ]
