@@ -93,6 +93,11 @@ class IncludeScanner:
 
         # Cache: abs_path -> (includes, incbins, trace_hdrs, config_syms)
         self._file_cache: Dict[str, Tuple[List[Tuple[str, str, str]], List[str], List[str], FrozenSet[str]]] = {}
+        # Fast (tree, rel) -> (includes, incbins, trace_hdrs, config_syms, cur_dir) cache
+        self._tree_cache: Dict[Tuple[str, str], Tuple[List[Tuple[str, str, str]], List[str], List[str], FrozenSet[str], str]] = {}
+        # Memoized search-dir & local #include resolution caches (100% exact with consumer_order)
+        self._dir_resolve_cache: Dict[Tuple[Tuple[Tuple[str, str], ...], int, str], Tuple[Tuple[str, str, int, int], ...]] = {}
+        self._local_resolve_cache: Dict[Tuple[str, str], Tuple[Optional[str], Optional[str], int]] = {}
 
     def _parse_file(self, abs_path: str) -> Tuple[List[Tuple[str, str, str]], List[str], List[str], FrozenSet[str]]:
         cached = self._file_cache.get(abs_path)
@@ -271,98 +276,143 @@ class IncludeScanner:
                         src_hdrs.add(sr)
                         enqueue("src", sr, 0)
 
+        sd_tuple = tuple(search_dirs)
+        tree_cache = self._tree_cache
+        local_cache = self._local_resolve_cache
+        dir_cache = self._dir_resolve_cache
+        srctree_p = self.srctree
+        objtree_p = self.objtree
+        gen_targets = self.gen_targets
+        make_order = self.make_order
+
         while queue:
             cur_tree, cur_rel, cur_idx = queue.pop()
-            abs_p = os.path.join(self.srctree if cur_tree == "src" else self.objtree, cur_rel)
-            includes, incbins, trace_hdrs, _ = self._parse_file(abs_p)
-            cur_dir = posixpath.dirname(cur_rel) or "."
+            tkey = (cur_tree, cur_rel)
+            tc = tree_cache.get(tkey)
+            if tc is None:
+                abs_p = os.path.join(srctree_p if cur_tree == "src" else objtree_p, cur_rel)
+                inc_l, ib_l, th_l, cs_f = self._parse_file(abs_p)
+                cd = posixpath.dirname(cur_rel) or "."
+                tc = (inc_l, ib_l, th_l, cs_f, cd)
+                tree_cache[tkey] = tc
+            includes, incbins, trace_hdrs, _, cur_dir = tc
 
-            for ib in incbins:
-                cand_rels = [_norm(ib)]
-                if cur_dir != ".":
-                    cand_rels.append(_norm(f"{cur_dir}/{ib}"))
-                matched = False
-                for cr in cand_rels:
-                    if self._allowed_gen(cr, consumer_order):
-                        gen_incbins.add(cr)
-                        if cr.endswith((".S", ".s", ".h", ".c")):
-                            enqueue("obj", cr, 0)
-                        matched = True
-                        break
-                    sr = self._exists_src(cr)
-                    if sr:
-                        src_incbins.add(sr)
-                        if sr.endswith((".S", ".s", ".h", ".c")):
-                            enqueue("src", sr, 0)
-                        matched = True
-                        break
-                if not matched:
-                    for stree, sdir in search_dirs:
-                        cr = _norm(f"{sdir}/{ib}" if sdir != "." else ib)
-                        if stree == "obj" and self._allowed_gen(cr, consumer_order):
+            if incbins:
+                for ib in incbins:
+                    cand_rels = [_norm(ib)]
+                    if cur_dir != ".":
+                        cand_rels.append(_norm(f"{cur_dir}/{ib}"))
+                    matched = False
+                    for cr in cand_rels:
+                        if self._allowed_gen(cr, consumer_order):
                             gen_incbins.add(cr)
-                            enqueue("obj", cr, 0)
+                            if cr.endswith((".S", ".s", ".h", ".c")):
+                                enqueue("obj", cr, 0)
+                            matched = True
                             break
-                        if stree == "src":
-                            sr = self._exists_src(cr)
-                            if sr:
-                                src_incbins.add(sr)
-                                enqueue("src", sr, 0)
-                                break
-
-            for th in trace_hdrs:
-                cand_list = []
-                if cur_dir != ".":
-                    cand_list.append(("src", _norm(f"{cur_dir}/{th}")))
-                for stree, sdir in search_dirs:
-                    cand_list.append((stree, _norm(f"{sdir}/{th}" if sdir != "." else th)))
-                for stree, cr in cand_list:
-                    if stree == "obj" and self._allowed_gen(cr, consumer_order):
-                        gen_hdrs.add(cr)
-                        enqueue("obj", cr, 0)
-                    elif stree == "src":
                         sr = self._exists_src(cr)
                         if sr:
-                            src_hdrs.add(sr)
-                            enqueue("src", sr, 0)
+                            src_incbins.add(sr)
+                            if sr.endswith((".S", ".s", ".h", ".c")):
+                                enqueue("src", sr, 0)
+                            matched = True
+                            break
+                    if not matched:
+                        for stree, sdir in search_dirs:
+                            cr = _norm(f"{sdir}/{ib}" if sdir != "." else ib)
+                            if stree == "obj" and self._allowed_gen(cr, consumer_order):
+                                gen_incbins.add(cr)
+                                enqueue("obj", cr, 0)
+                                break
+                            if stree == "src":
+                                sr = self._exists_src(cr)
+                                if sr:
+                                    src_incbins.add(sr)
+                                    enqueue("src", sr, 0)
+                                    break
+
+            if trace_hdrs:
+                for th in trace_hdrs:
+                    cand_list = []
+                    if cur_dir != ".":
+                        cand_list.append(("src", _norm(f"{cur_dir}/{th}")))
+                    for stree, sdir in search_dirs:
+                        cand_list.append((stree, _norm(f"{sdir}/{th}" if sdir != "." else th)))
+                    for stree, cr in cand_list:
+                        if stree == "obj" and self._allowed_gen(cr, consumer_order):
+                            gen_hdrs.add(cr)
+                            enqueue("obj", cr, 0)
+                        elif stree == "src":
+                            sr = self._exists_src(cr)
+                            if sr:
+                                src_hdrs.add(sr)
+                                enqueue("src", sr, 0)
 
             for kind, delim, inc_name in includes:
                 if kind == "include" and delim == '"':
-                    local_rel = _norm(f"{cur_dir}/{inc_name}" if cur_dir != "." else inc_name)
-                    if cur_tree == "obj" and self._allowed_gen(local_rel, consumer_order):
-                        gen_hdrs.add(local_rel)
-                        enqueue("obj", local_rel, 0)
+                    lkey = (cur_dir, inc_name)
+                    lres = local_cache.get(lkey)
+                    if lres is None:
+                        local_rel = _norm(f"{cur_dir}/{inc_name}" if cur_dir != "." else inc_name)
+                        sr_l = self._exists_src(local_rel)
+                        g_rel = local_rel if local_rel in gen_targets else None
+                        g_ord = make_order.get(local_rel, 10**9) if g_rel is not None else 10**9
+                        lres = (sr_l, g_rel, g_ord)
+                        local_cache[lkey] = lres
+                    sr_local, g_rel, g_ord = lres
+                    if cur_tree == "obj" and g_rel is not None and g_ord < consumer_order:
+                        gen_hdrs.add(g_rel)
+                        if ("obj", g_rel) not in visited:
+                            visited.add(("obj", g_rel))
+                            queue.append(("obj", g_rel, 0))
                         continue
-                    sr_local = self._exists_src(local_rel)
-                    if sr_local:
+                    if sr_local is not None:
                         src_hdrs.add(sr_local)
-                        enqueue("src", sr_local, 0)
+                        if ("src", sr_local) not in visited:
+                            visited.add(("src", sr_local))
+                            queue.append(("src", sr_local, 0))
                         continue
-                    if cur_tree == "src" and self._allowed_gen(local_rel, consumer_order):
-                        gen_hdrs.add(local_rel)
-                        enqueue("obj", local_rel, 0)
+                    if cur_tree == "src" and g_rel is not None and g_ord < consumer_order:
+                        gen_hdrs.add(g_rel)
+                        if ("obj", g_rel) not in visited:
+                            visited.add(("obj", g_rel))
+                            queue.append(("obj", g_rel, 0))
                         continue
 
                 start_i = (cur_idx + 1) if kind == "include_next" else 0
-                for idx in range(start_i, len(search_dirs)):
-                    stree, sdir = search_dirs[idx]
-                    cand = _norm(f"{sdir}/{inc_name}" if sdir != "." else inc_name)
-                    if stree == "obj":
-                        if self._allowed_gen(cand, consumer_order):
-                            gen_hdrs.add(cand)
-                            enqueue("obj", cand, idx)
-                            break
-                        sr_fb = self._exists_src(cand)
-                        if sr_fb:
-                            src_hdrs.add(sr_fb)
-                            enqueue("src", sr_fb, idx)
-                            break
-                    else:
-                        sr = self._exists_src(cand)
-                        if sr:
-                            src_hdrs.add(sr)
-                            enqueue("src", sr, idx)
-                            break
+                dkey = (sd_tuple, start_i, inc_name)
+                cands = dir_cache.get(dkey)
+                if cands is None:
+                    built: List[Tuple[str, str, int, int]] = []
+                    for idx in range(start_i, len(sd_tuple)):
+                        stree, sdir = sd_tuple[idx]
+                        cand = _norm(f"{sdir}/{inc_name}" if sdir != "." else inc_name)
+                        if stree == "obj":
+                            if cand in gen_targets:
+                                built.append(("obj", cand, idx, make_order.get(cand, 10**9)))
+                            sr_fb = self._exists_src(cand)
+                            if sr_fb is not None:
+                                built.append(("src", sr_fb, idx, -1))
+                                break
+                        else:
+                            sr = self._exists_src(cand)
+                            if sr is not None:
+                                built.append(("src", sr, idx, -1))
+                                break
+                    cands = tuple(built)
+                    dir_cache[dkey] = cands
+
+                for stree, rel_hit, idx_hit, req_ord in cands:
+                    if req_ord < consumer_order:
+                        if stree == "obj":
+                            gen_hdrs.add(rel_hit)
+                        else:
+                            src_hdrs.add(rel_hit)
+                        vkey = (stree, rel_hit)
+                        if vkey not in visited:
+                            visited.add(vkey)
+                            queue.append((stree, rel_hit, idx_hit))
+                        break
 
         if src_tree == "src":
             src_hdrs.discard(_norm(src_rel))
@@ -370,6 +420,17 @@ class IncludeScanner:
             gen_hdrs.discard(_norm(src_rel))
 
         return src_hdrs, gen_hdrs, src_incbins, gen_incbins
+
+    def _get_tree_cfg_syms(self, tree: str, rel: str) -> FrozenSet[str]:
+        tkey = (tree, rel)
+        tc = self._tree_cache.get(tkey)
+        if tc is not None:
+            return tc[3]
+        abs_p = os.path.join(self.srctree if tree == "src" else self.objtree, rel)
+        inc_l, ib_l, th_l, cs_f = self._parse_file(abs_p)
+        cd = posixpath.dirname(rel) or "."
+        self._tree_cache[tkey] = (inc_l, ib_l, th_l, cs_f, cd)
+        return cs_f
 
     def collect_config_syms(
         self,
@@ -386,19 +447,19 @@ class IncludeScanner:
         for fl in flags:
             if "CONFIG_" in fl:
                 syms.update(extract_config_syms_from_text(fl))
-        src_abs = os.path.join(self.srctree if src_tree == "src" else self.objtree, src_rel)
-        syms.update(self._parse_file(src_abs)[3])
+        get_cs = self._get_tree_cfg_syms
+        syms.update(get_cs(src_tree, src_rel))
         for h in src_hdrs:
-            syms.update(self._parse_file(os.path.join(self.srctree, h))[3])
+            syms.update(get_cs("src", h))
         for h in gen_hdrs:
             if not h.endswith("generated/autoconf.h"):
-                syms.update(self._parse_file(os.path.join(self.objtree, h))[3])
+                syms.update(get_cs("obj", h))
         for ib in src_incbins:
             if ib.endswith((".S", ".s", ".h", ".c")):
-                syms.update(self._parse_file(os.path.join(self.srctree, ib))[3])
+                syms.update(get_cs("src", ib))
         for ib in gen_incbins:
             if ib.endswith((".S", ".s", ".h", ".c")) and not ib.endswith("generated/autoconf.h"):
-                syms.update(self._parse_file(os.path.join(self.objtree, ib))[3])
+                syms.update(get_cs("obj", ib))
         return syms
 
 

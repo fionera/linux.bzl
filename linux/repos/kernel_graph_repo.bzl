@@ -135,7 +135,7 @@ def _kernel_graph_repository_impl(repository_ctx):
             "LANG": "C",
             "TZ": "UTC",
         },
-        timeout = 600,
+        timeout = 1800,
     )
     repository_ctx.delete(spec_file)
     if res.return_code != 0:

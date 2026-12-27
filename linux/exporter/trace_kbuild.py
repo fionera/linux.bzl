@@ -121,6 +121,8 @@ def _canonical_autoconf_sha256(path: str) -> str:
 
 
 def _write_exec_script(path: str, bash_bin: str, body: str) -> None:
+    if os.path.lexists(path):
+        os.unlink(path)
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"#!{bash_bin}\n{body}\n")
     os.chmod(path, 0o755)
@@ -207,12 +209,13 @@ for a in "$@"; do
   esac
 done
 case "$OUT" in
-  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*.nvhe.o|*.pi.o|*arch/arm64/kvm/hyp/nvhe/*|*arch/arm64/kernel/pi/*|*arch/x86/boot/*|*arch/arm64/boot/*|*arch/arm/boot/*|*arch/riscv/boot/*|*.dtb*|*.dtbo*|*.dts*|*rust/*|*scripts/*|*tools/*|*kernel/module/version.o|*.mod.o) PASS=1 ;;
+  ""|/dev/null|*.s|*.lds|*.tmp*|*vdso*|*realmode*|*.nvhe.o|*.pi.o|*arch/arm64/kvm/hyp/nvhe/*|*arch/arm64/kernel/pi/*|*arch/x86/boot/*|*arch/arm64/boot/*|*arch/arm/boot/*|*arch/riscv/boot/*|*drivers/firmware/efi/libstub/*|*.dtb*|*.dtbo*|*.dts*|*rust/*|scripts/*|./scripts/*|tools/*|./tools/*|*kernel/module/version.o) PASS=1 ;;
 esac
 if [ "$PASS" = 1 ] || [ "$IS_C" = 0 ]; then
   exec {shlex.quote(t_cc)} {t_pref_q} "$@"
 fi
-mkdir -p "$(dirname "$OUT")"
+_OUT_DIR="${{OUT%/*}}"
+[ "$_OUT_DIR" != "$OUT" ] && [ ! -d "$_OUT_DIR" ] && mkdir -p "$_OUT_DIR"
 if [ "$IS_LTO" = 1 ] && [ -f {shlex.quote(stub_lto_o)} ]; then
   if [ "$IS_MOD" = 1 ]; then cp {shlex.quote(stub_lto_mod_o)} "$OUT"; else cp {shlex.quote(stub_lto_o)} "$OUT"; fi
 elif [ "$IS_MOD" = 1 ]; then
@@ -221,21 +224,29 @@ else
   cp {shlex.quote(stub_empty_o)} "$OUT"
 fi
 if [ -n "$DEP" ]; then
-  mkdir -p "$(dirname "$DEP")"
-  echo "$OUT: $OUT" > "$DEP"
+  _DEP_DIR="${{DEP%/*}}"
+  [ "$_DEP_DIR" != "$DEP" ] && [ ! -d "$_DEP_DIR" ] && mkdir -p "$_DEP_DIR"
+  printf '%s: %s\n' "$OUT" "$OUT" > "$DEP"
 fi
 """
     _write_exec_script(os.path.join(shim_dir, "kbuild-cc"), bash_abs, cc_body)
 
     ld_body = f"""OUT=""
+MAP=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then OUT="$a"; prev=""; continue; fi
-  [ "$a" = "-o" ] && prev="-o"
+  if [ "$prev" = "-Map" ]; then MAP="$a"; prev=""; continue; fi
+  case "$a" in
+    -o|-Map) prev="$a" ;;
+    -Map=*) MAP="${{a#-Map=}}" ;;
+    --Map=*) MAP="${{a#--Map=}}" ;;
+  esac
 done
 case "$OUT" in
   vmlinux|vmlinux.unstripped|.tmp_vmlinux*)
     cp {shlex.quote(stub_vmlinux)} "$OUT"
+    [ -n "$MAP" ] && : > "$MAP"
     exit 0
     ;;
 esac
@@ -422,6 +433,7 @@ fi
         "arm": _resolve_rf(rf_root, host_tools["stub_vmlinux_arm_s"]),
         "riscv": _resolve_rf(rf_root, host_tools["stub_vmlinux_riscv64_s"]),
     }
+    cfg["_stub_cc_active"] = bool(use_stub_cc)
     _write_stub_cc_and_ld(
         shim_dir, bash_abs, stubs_dir, cfg, t_cc, t_ld, t_objcopy, t_pref, stub_files, pahole_abs, use_stub_cc
     )
@@ -659,6 +671,7 @@ exec {shlex.quote(hostcc_bin)} "$@"
         t_strip = _find_gcc_tool(gcc_bin_dir, ["-linux-strip"])
         t_pref = [f"-B{gcc_bin_dir}"]
 
+    cfg["_stub_cc_active"] = bool(use_stub_cc)
     _write_stub_cc_and_ld(
         shim_dir, bash_abs, stubs_dir, cfg, t_cc, t_ld, t_objcopy, t_pref, stub_files, None, use_stub_cc
     )
@@ -802,7 +815,8 @@ def _run_kconfig_and_make(
     # Step 1: Run native scripts/kconfig/conf
     t_kc = time.monotonic()
     base_cfg = cfg["base_config"]
-    if base_cfg in ("allnoconfig", "tinyconfig"):
+    if base_cfg in ("allnoconfig", "tinyconfig", "allyesconfig", "allmodconfig", "alldefconfig"):
+        conf_flag = "--allnoconfig" if base_cfg == "tinyconfig" else ("--" + base_cfg)
         seed = os.path.join(objtree, ".seed.config")
         with open(seed, "wb") as outf:
             if base_cfg == "tinyconfig":
@@ -813,7 +827,7 @@ def _run_kconfig_and_make(
                     outf.write(ff.read())
                     outf.write(b"\n")
         env_kc = dict(env, KCONFIG_ALLCONFIG=seed)
-        subprocess.run([kconfig_conf, "--allnoconfig", os.path.join(srctree, "Kconfig")], cwd=objtree, env=env_kc, check=True)
+        subprocess.run([kconfig_conf, conf_flag, os.path.join(srctree, "Kconfig")], cwd=objtree, env=env_kc, check=True)
     elif base_cfg == "defconfig" or base_cfg.endswith("_defconfig"):
         if base_cfg == "defconfig":
             if cfg["srcarch"] == "x86":
@@ -851,6 +865,8 @@ def _run_kconfig_and_make(
     t_mk = time.monotonic()
     make_bin = os.path.join(shim_dir, "make")
     env_mk = dict(env, GNUMAKE_GRAPH_LOG=trace_path)
+    if cfg.get("_stub_cc_active"):
+        env_mk["KBUILD_MODPOST_WARN"] = "1"
     jobs = str(os.cpu_count() or 4)
     make_cmd = [
         make_bin,
@@ -908,6 +924,7 @@ def _run_kconfig_and_make(
         "base_config_file": cfg.get("base_config_file_label", ""),
         "fragments": cfg["fragment_labels"],
         "config_sha256": config_sha,
+        "stub_cc_active": bool(cfg.get("_stub_cc_active")),
         "boot_image_rel": boot_img,
     }
     root_tgts = [

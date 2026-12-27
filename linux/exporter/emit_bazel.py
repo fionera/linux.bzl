@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import posixpath
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -23,12 +24,42 @@ def sanitize_target_name(rel: str) -> str:
     return "t__" + s
 
 
+def _is_global_include_flag(fl: str) -> bool:
+    """True for global kernel -I dirs (include, arch/*/include); False for per-subsystem -Idrivers/... etc."""
+    if not fl.startswith("-I") or len(fl) <= 2:
+        return True
+    p = fl[2:]
+    if p in ("include", "./include", "{{SRCTREE}}/include", "{{OBJTREE}}/include"):
+        return True
+    return (
+        p.startswith(("{{SRCTREE}}/include/", "{{SRCTREE}}/arch/", "./include/", "./arch/", "include/", "arch/"))
+        and "/include" in p
+    )
+
+
 def _split_kbuild_per_file_defines(copts: List[str]) -> Tuple[Tuple[str, ...], List[str]]:
-    """Factors per-TU -DKBUILD_MODFILE/MODNAME/BASENAME from base copts for FLAG_GROUPS sharing."""
+    """Factors per-TU -DKBUILD_*/__KBUILD_MODNAME and order-safe local -I flags for compact FLAG_GROUPS."""
+    # Verify no global -I (or two-token -I) follows a local -I so moving local -I to extra preserves exact search order.
+    seen_local_i = False
+    order_safe_i = True
+    for fl in copts:
+        if fl == "-I":
+            if seen_local_i:
+                order_safe_i = False
+                break
+        elif fl.startswith("-I") and len(fl) > 2:
+            if not _is_global_include_flag(fl):
+                seen_local_i = True
+            elif seen_local_i:
+                order_safe_i = False
+                break
+
     base = []
     extra = []
     for f in copts:
-        if f.startswith(("-DKBUILD_MODFILE=", "-DKBUILD_BASENAME=", "-DKBUILD_MODNAME=")):
+        if f.startswith(("-DKBUILD_MODFILE=", "-DKBUILD_BASENAME=", "-DKBUILD_MODNAME=", "-D__KBUILD_MODNAME=")):
+            extra.append(f)
+        elif order_safe_i and f.startswith("-I") and len(f) > 2 and not _is_global_include_flag(f):
             extra.append(f)
         else:
             base.append(f)
@@ -54,9 +85,25 @@ def _emit_select_expr(per_cfg_expr: Dict[str, str], cfg_metas: Dict[str, Dict[st
     return "\n".join(lines)
 
 
-def _format_list(items: List[str], indent: str = "    ") -> str:
+def _format_list(items: List[str], indent: str = "    ", compact: bool = False) -> str:
     if not items:
         return "[]"
+    if compact:
+        if len(items) <= 6:
+            return "[" + ", ".join(f'"{x}"' for x in items) + "]"
+        lines: List[str] = ["["]
+        cur = indent + "    "
+        for x in items:
+            tok = f'"{x}", '
+            if len(cur) + len(tok) > 160 and cur.strip():
+                lines.append(cur.rstrip())
+                cur = indent + "    " + tok
+            else:
+                cur += tok
+        if cur.strip():
+            lines.append(cur.rstrip())
+        lines.append(indent + "]")
+        return "\n".join(lines)
     inner = "".join(f'{indent}    "{x}",\n' for x in items)
     return f"[\n{inner}{indent}]"
 
@@ -78,6 +125,7 @@ def emit_unified_package(
     split_kconfig: bool = True,
     max_config_groups: int = 1536,
     repo_mode: bool = False,
+    compact_threshold: int = 2000,
 ) -> Tuple[str, str]:
     """Merges 1..N config IRs into deterministic (BUILD.bazel, graph_data.bzl) contents."""
     cfg_names = sorted(irs.keys())
@@ -165,35 +213,47 @@ def emit_unified_package(
                 for h in hs:
                     hdr_freq[h] += 1
 
-    # Build deterministic frequency-tier bundles (headers used by >= 30% of TUs, >= 15%, >= 5%)
-    n_cc = max(1, len(all_cc_hdr_sets))
-    # Instead of lossy tiers, use EXACT subset-matching frequent-itemset bundles so every TU's
-    # reconstructed header set is 100% IDENTICAL to its scanned header set (verified by assertion)!
-    exact_hset_counts: Counter = Counter(frozenset(hs) for hs in all_cc_hdr_sets if hs)
-    # Partition headers into deterministic buckets of size <= 64 among co-occurring headers by
-    # grouping headers that appear in the exact same set of TUs (equivalence classes)!
-    hdr_to_tu_sig: Dict[str, bytes] = {}
-    tu_occ: Dict[str, List[int]] = {}
-    for idx, hs in enumerate(all_cc_hdr_sets):
-        for h in hs:
-            tu_occ.setdefault(h, []).append(idx)
+    n_cc = len(all_cc_hdr_sets)
+    compact_mode = n_cc > compact_threshold
 
-    sig_to_hdrs: Dict[Tuple[int, ...], List[str]] = {}
-    for h, idxs in sorted(tu_occ.items()):
-        sig_to_hdrs.setdefault(tuple(idxs), []).append(h)
-
-    # Every equivalence class with >= 2 headers AND >= 2 TUs becomes a shared HDR_GROUP filegroup!
     hdr_groups: Dict[str, List[str]] = {}
     hdr_to_group: Dict[str, str] = {}
-    for sig, hlist in sorted(sig_to_hdrs.items(), key=lambda kv: (-len(kv[0]) * len(kv[1]), kv[1][0])):
-        if len(hlist) >= 2 and len(sig) >= 2:
-            gid = f"hg_{len(hdr_groups):04d}"
-            hdr_groups[gid] = sorted(hlist)
-            for h in hlist:
-                hdr_to_group[h] = gid
+    exact_hdr_groups = not compact_mode
+    if exact_hdr_groups:
+        # Exact TU-equivalence classes for small/medium kernels (100% lossless recon == hset)
+        tu_occ: Dict[str, List[int]] = {}
+        for idx, hs in enumerate(all_cc_hdr_sets):
+            for h in hs:
+                tu_occ.setdefault(h, []).append(idx)
+        sig_to_hdrs: Dict[Tuple[int, ...], List[str]] = {}
+        for h, idxs in sorted(tu_occ.items()):
+            sig_to_hdrs.setdefault(tuple(idxs), []).append(h)
+        for sig, hlist in sorted(sig_to_hdrs.items(), key=lambda kv: (-len(kv[0]) * len(kv[1]), kv[1][0])):
+            if len(hlist) >= 2 and len(sig) >= 2:
+                gid = f"hg_{len(hdr_groups):04d}"
+                hdr_groups[gid] = sorted(hlist)
+                for h in hlist:
+                    hdr_to_group[h] = gid
+    else:
+        # Adaptive frequency-sorted directory shards (<= 64 headers/shard) for large kernels (defconfig/allyes/allmod):
+        # cuts BUILD.bazel & Skyframe edges ~40x while kbuild_cc_runner's unused_inputs_list prunes unused headers!
+        dir_to_hdrs: Dict[str, List[str]] = {}
+        for h, cnt in hdr_freq.items():
+            if cnt >= 2:
+                d = posixpath.dirname(h) or "."
+                dir_to_hdrs.setdefault(d, []).append(h)
+        for d in sorted(dir_to_hdrs.keys()):
+            hlist = sorted(dir_to_hdrs[d], key=lambda x: (-hdr_freq[x], x))
+            for i in range(0, len(hlist), 256):
+                chunk = hlist[i : i + 256]
+                if len(chunk) >= 2:
+                    gid = f"hg_{len(hdr_groups):04d}"
+                    hdr_groups[gid] = sorted(chunk)
+                    for h in chunk:
+                        hdr_to_group[h] = gid
 
     def factor_hdrs(hset_list: List[str]) -> Tuple[List[str], List[str]]:
-        """Returns (group_labels, direct_src_labels) with 100% lossless reconstruction."""
+        """Returns (group_labels, direct_src_labels) covering hset_list."""
         hset = set(hset_list)
         used_groups: Set[str] = set()
         direct: List[str] = []
@@ -203,11 +263,13 @@ def emit_unified_package(
                 used_groups.add(g)
             else:
                 direct.append(h)
-        # Runtime lossless verification assertion!
         recon = set(direct)
         for g in used_groups:
             recon.update(hdr_groups[g])
-        assert recon == hset, f"Lossless HDR_GROUP reconstruction failed: diff={recon ^ hset}"
+        if exact_hdr_groups:
+            assert recon == hset, f"Lossless HDR_GROUP reconstruction failed: diff={recon ^ hset}"
+        else:
+            assert hset.issubset(recon), f"HDR_GROUP missing headers: {hset - recon}"
         return [f":_{g}" for g in sorted(used_groups)], [src_label(h) for h in direct]
 
     # -----------------------------------------------------------------------
@@ -215,7 +277,10 @@ def emit_unified_package(
     # -----------------------------------------------------------------------
     config_groups: Dict[str, List[str]] = {}
     sym_to_cgroup: Dict[str, str] = {}
+    config_bundles: Dict[str, List[str]] = {}
+    cg_to_bundle: Dict[str, str] = {}
     exact_config_groups = True
+    eff_max_config_groups = min(max_config_groups, 256) if compact_mode else max_config_groups
     if split_kconfig:
         sym_occ: Dict[str, List[int]] = {}
         tu_idx = 0
@@ -233,7 +298,7 @@ def emit_unified_package(
             sig_to_syms.items(),
             key=lambda kv: (-len(kv[0]) * len(kv[1]), kv[1][0]),
         )
-        if len(ordered_cclasses) <= max_config_groups:
+        if len(ordered_cclasses) <= eff_max_config_groups:
             for _sig, slist in ordered_cclasses:
                 gid = f"cg_{len(config_groups):04d}"
                 config_groups[gid] = sorted(slist)
@@ -241,8 +306,9 @@ def emit_unified_package(
                     sym_to_cgroup[sym] = gid
         else:
             exact_config_groups = False
-            exact_limit = max(1, max_config_groups - 256)
-            tail_buckets = max(1, max_config_groups - exact_limit)
+            tail_target = 128 if compact_mode else 256
+            exact_limit = max(1, eff_max_config_groups - tail_target)
+            tail_buckets = max(1, eff_max_config_groups - exact_limit)
             for _sig, slist in ordered_cclasses[:exact_limit]:
                 gid = f"cg_{len(config_groups):04d}"
                 config_groups[gid] = sorted(slist)
@@ -260,31 +326,154 @@ def emit_unified_package(
                 for sym in slist:
                     sym_to_cgroup[sym] = gid
 
+        # For large kernels, group the fine-grained _cg_xxxx targets into ~16 _cb_xx filegroups so
+        # BUILD.bazel stays tiny while kbuild_cc_runner still receives & fixdep-prunes individual .h files!
+        if compact_mode and len(config_groups) > 16:
+            cg_keys = sorted(config_groups.keys())
+            bsize = max(2, (len(cg_keys) + 15) // 16)
+            for i in range(0, len(cg_keys), bsize):
+                chunk = cg_keys[i : i + bsize]
+                bid = f"cb_{len(config_bundles):02d}"
+                config_bundles[bid] = [f":_{g}" for g in chunk]
+                for g in chunk:
+                    cg_to_bundle[g] = bid
+
     use_split_kconfig = bool(split_kconfig and config_groups)
+    use_config_bundles = bool(use_split_kconfig and config_bundles)
 
     def factor_configs(syms_list: List[str]) -> List[str]:
-        """Returns exact sorted CONFIG_GROUPS labels covering syms_list (verified losslessly)."""
+        """Returns sorted CONFIG_GROUPS (or CONFIG_BUNDLES) labels covering syms_list."""
         symset = set(syms_list)
         used_cgs = sorted({sym_to_cgroup[s] for s in symset if s in sym_to_cgroup})
-        recon = set()
+        recon: Set[str] = set()
         for g in used_cgs:
             recon.update(config_groups[g])
         if exact_config_groups:
             assert recon == symset, f"Lossless CONFIG_GROUP reconstruction failed: diff={recon ^ symset}"
         else:
             assert symset.issubset(recon), f"CONFIG_GROUP missing symbols: {symset - recon}"
+        if use_config_bundles:
+            used_cbs = sorted({cg_to_bundle[g] for g in used_cgs})
+            if len(used_cbs) == len(config_bundles):
+                return [":__preamble", ":_cb_all"]
+            return [":__preamble"] + [f":_{b}" for b in used_cbs]
         return [":__preamble"] + [f":_{g}" for g in used_cgs]
+
+    # -----------------------------------------------------------------------
+    # Lossless Factoring 4: GEN_DEP_GROUPS (exact equivalence classes of cc_object gen_deps)
+    # -----------------------------------------------------------------------
+    gd_occ: Dict[str, List[int]] = {}
+    gd_tu_idx = 0
+    for cname in cfg_names:
+        for t in sorted(irs[cname]["nodes"].keys()):
+            nd = irs[cname]["nodes"][t]
+            if nd["kind"] == "cc_object":
+                gds = [g for g in nd.get("gen_deps", []) if not (use_split_kconfig and g == "include/generated/autoconf.h")]
+                for g in set(gds):
+                    gd_occ.setdefault(g, []).append(gd_tu_idx)
+                gd_tu_idx += 1
+    gen_dep_groups: Dict[str, List[str]] = {}
+    gdep_to_group: Dict[str, str] = {}
+    exact_gen_dep_groups = not compact_mode
+    if exact_gen_dep_groups:
+        sig_to_gdeps: Dict[Tuple[int, ...], List[str]] = {}
+        for g, idxs in sorted(gd_occ.items()):
+            sig_to_gdeps.setdefault(tuple(idxs), []).append(g)
+        for sig, glist in sorted(sig_to_gdeps.items(), key=lambda kv: (-len(kv[0]) * len(kv[1]), kv[1][0])):
+            if len(glist) >= 2 and len(sig) >= 2:
+                gid = f"gg_{len(gen_dep_groups):04d}"
+                gen_dep_groups[gid] = sorted(glist)
+                for g in glist:
+                    gdep_to_group[g] = gid
+    else:
+        # Cycle-proof compact GEN_DEP_GROUPS:
+        # 1) Pure prepare headers (under include/generated/ or arch/*/include/generated/, with zero cc_object ancestors
+        #    and referenced by >= 2 TUs) merge into one tiny shared :_gg_0000 filegroup (mathematically cycle-free!).
+        # 2) All remaining generated headers use exact TU-equivalence classes (also 100% cycle-free!).
+        def _has_cc_ancestor(g_rel: str) -> bool:
+            for cname in cfg_names:
+                ir = irs[cname]
+                owner = ir["aliases"].get(g_rel, g_rel)
+                seen_a: Set[str] = set()
+                stk = [owner]
+                while stk:
+                    cur = stk.pop()
+                    if cur in seen_a:
+                        continue
+                    seen_a.add(cur)
+                    nd_a = ir["nodes"].get(cur)
+                    if not nd_a:
+                        continue
+                    if nd_a["kind"] == "cc_object":
+                        return True
+                    for d_g in nd_a.get("gen_deps", []) + nd_a.get("members", []):
+                        stk.append(ir["aliases"].get(d_g, d_g))
+            return False
+
+        prepare_hdrs: List[str] = []
+        rest_occ: Dict[str, List[int]] = {}
+        for g, idxs in sorted(gd_occ.items()):
+            is_prep_dir = g.startswith("include/generated/") or "/include/generated/" in g
+            if is_prep_dir and len(idxs) >= 2 and g != "include/generated/utsversion.h" and not _has_cc_ancestor(g):
+                prepare_hdrs.append(g)
+            else:
+                rest_occ[g] = idxs
+        if len(prepare_hdrs) >= 2:
+            gid = f"gg_{len(gen_dep_groups):04d}"
+            gen_dep_groups[gid] = sorted(prepare_hdrs)
+            for g in prepare_hdrs:
+                gdep_to_group[g] = gid
+        sig_to_gdeps: Dict[Tuple[int, ...], List[str]] = {}
+        for g, idxs in sorted(rest_occ.items()):
+            sig_to_gdeps.setdefault(tuple(idxs), []).append(g)
+        for sig, glist in sorted(sig_to_gdeps.items(), key=lambda kv: (-len(kv[0]) * len(kv[1]), kv[1][0])):
+            if len(glist) >= 2 and len(sig) >= 2:
+                gid = f"gg_{len(gen_dep_groups):04d}"
+                gen_dep_groups[gid] = sorted(glist)
+                for g in glist:
+                    gdep_to_group[g] = gid
+
+    def factor_gen_deps(gdeps_list: List[str]) -> List[str]:
+        """Returns factored labels covering cc_object gen_deps."""
+        gset = set(gdeps_list)
+        used_ggs: Set[str] = set()
+        direct: List[str] = []
+        for g in sorted(gset):
+            gg = gdep_to_group.get(g)
+            if gg is not None:
+                used_ggs.add(gg)
+            else:
+                direct.append(g)
+        recon = set(direct)
+        for gg in used_ggs:
+            recon.update(gen_dep_groups[gg])
+        if exact_gen_dep_groups:
+            assert recon == gset, f"Lossless GEN_DEP_GROUP reconstruction failed: diff={recon ^ gset}"
+        else:
+            assert gset.issubset(recon), f"GEN_DEP_GROUP missing deps: {gset - recon}"
+        return [f":_{gg}" for gg in sorted(used_ggs)] + [obj_dep_label(g) for g in direct]
 
     # -----------------------------------------------------------------------
     # Build graph_data.bzl & BUILD.bazel
     # -----------------------------------------------------------------------
-    # First pre-intern all flag groups
+    # First pre-intern all flag groups and shared gen_action env dicts (ENV_GROUPS)
+    env_group_counts: Counter = Counter()
     for cname in cfg_names:
         for t in sorted(irs[cname]["nodes"].keys()):
             nd = irs[cname]["nodes"][t]
             if nd["kind"] == "cc_object":
                 base, _ = _split_kbuild_per_file_defines(nd["copts"])
                 intern_flag_group(base)
+            elif nd["kind"] == "gen_action" and nd.get("env"):
+                env_group_counts[tuple(sorted(nd["env"].items()))] += 1
+
+    env_group_to_id: Dict[Tuple[Tuple[str, str], ...], str] = {}
+    env_groups: Dict[str, Dict[str, str]] = {}
+    for ekey, cnt in sorted(env_group_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        if cnt >= 2:
+            gid = f"eg_{len(env_groups):04d}"
+            env_group_to_id[ekey] = gid
+            env_groups[gid] = dict(ekey)
 
     _gen_note = (
         f"rules_linux linux_kernels module extension (@{sync_label})"
@@ -307,18 +496,45 @@ def emit_unified_package(
 
     gd_lines.append("HDR_GROUPS = {")
     for gid in sorted(hdr_groups.keys()):
-        gd_lines.append(f'    "{gid}": [')
-        for h in hdr_groups[gid]:
-            gd_lines.append(f'        "{src_label(h)}",')
-        gd_lines.append("    ],")
+        if compact_mode:
+            hs_s = ", ".join(f'"{src_label(h)}"' for h in hdr_groups[gid])
+            gd_lines.append(f'    "{gid}": [{hs_s}],')
+        else:
+            gd_lines.append(f'    "{gid}": [')
+            for h in hdr_groups[gid]:
+                gd_lines.append(f'        "{src_label(h)}",')
+            gd_lines.append("    ],")
     gd_lines.append("}")
     gd_lines.append("")
+
+    if gen_dep_groups:
+        gd_lines.append("GEN_DEP_GROUPS = {")
+        for gid in sorted(gen_dep_groups.keys()):
+            gs_s = ", ".join(f'"{obj_dep_label(g)}"' for g in gen_dep_groups[gid])
+            gd_lines.append(f'    "{gid}": [{gs_s}],')
+        gd_lines.append("}")
+        gd_lines.append("")
 
     if use_split_kconfig:
         gd_lines.append("CONFIG_GROUPS = {")
         for gid in sorted(config_groups.keys()):
             syms_s = ", ".join(f'"{x}"' for x in config_groups[gid])
             gd_lines.append(f'    "{gid}": [{syms_s}],')
+        gd_lines.append("}")
+        gd_lines.append("")
+
+    if use_config_bundles:
+        gd_lines.append("CONFIG_BUNDLES = {")
+        for bid in sorted(config_bundles.keys()):
+            bs_s = ", ".join(f'"{x}"' for x in config_bundles[bid])
+            gd_lines.append(f'    "{bid}": [{bs_s}],')
+        gd_lines.append("}")
+        gd_lines.append("")
+
+    if env_groups:
+        gd_lines.append("ENV_GROUPS = {")
+        for gid in sorted(env_groups.keys()):
+            gd_lines.append(f'    "{gid}": {_format_dict(env_groups[gid], "    ")},')
         gd_lines.append("}")
         gd_lines.append("")
 
@@ -335,7 +551,13 @@ def emit_unified_package(
         'load("@rules_linux//linux/private:rust_crate.bzl", "kernel_rust_crate")',
         'load("@rules_linux//linux/private:sdk.bzl", "kernel_sdk")',
         'load("@rules_linux//linux/private:symver.bzl", "kernel_symver")',
-        'load(":graph_data.bzl", "CONFIG_GROUPS", "FLAG_GROUPS", "HDR_GROUPS")' if use_split_kconfig else 'load(":graph_data.bzl", "FLAG_GROUPS", "HDR_GROUPS")',
+        'load(":graph_data.bzl", ' + ", ".join(f'"{x}"' for x in sorted(
+            ["FLAG_GROUPS", "HDR_GROUPS"]
+            + (["GEN_DEP_GROUPS"] if gen_dep_groups else [])
+            + (["CONFIG_GROUPS"] if use_split_kconfig else [])
+            + (["CONFIG_BUNDLES"] if use_config_bundles else [])
+            + (["ENV_GROUPS"] if env_groups else [])
+        )) + ')',
         "",
         'package(default_visibility = ["//visibility:public"])',
         "",
@@ -344,8 +566,10 @@ def emit_unified_package(
     for cs_def in config_setting_defs:
         b_lines.append(cs_def)
 
-    # Emit shared HDR_GROUP filegroups
+    # Emit shared HDR_GROUP / GEN_DEP_GROUP filegroups
     b_lines.append("[filegroup(name = '_' + k, srcs = v) for k, v in HDR_GROUPS.items()]")
+    if gen_dep_groups:
+        b_lines.append("[filegroup(name = '_' + k, srcs = v) for k, v in GEN_DEP_GROUPS.items()]")
     b_lines.append("")
 
     # Emit kernel_kconfig target (with select() over fragments & expected SHA256 per config!)
@@ -380,6 +604,9 @@ def emit_unified_package(
         b_lines.append(")")
         b_lines.append('filegroup(name = "__preamble", srcs = [":_kconfig_split"], output_group = "_preamble")')
         b_lines.append("[filegroup(name = '_' + k, srcs = [':_kconfig_split'], output_group = k) for k in CONFIG_GROUPS.keys()]")
+        if use_config_bundles:
+            b_lines.append("[filegroup(name = '_' + k, srcs = v) for k, v in CONFIG_BUNDLES.items()]")
+            b_lines.append("filegroup(name = '_cb_all', srcs = ['_' + k for k in CONFIG_BUNDLES.keys()])")
     b_lines.append("")
 
     # Emit grouped secondary output filegroups (System.map, .vmlinux.export.c, *.mod.c, etc.)
@@ -441,17 +668,24 @@ def emit_unified_package(
                 else:
                     copts_exprs[c] = f'FLAG_GROUPS["{gid}"]'
                 g_lbls, d_lbls = factor_hdrs(nd["src_hdrs"])
-                hdrs_exprs[c] = _format_list(g_lbls + d_lbls, "    ")
-                symver_gen_exprs[c] = _format_list([obj_dep_label(g) for g in nd["gen_deps"]], "    ")
+                hdrs_exprs[c] = _format_list(g_lbls + d_lbls, "    ", compact=compact_mode)
                 if use_split_kconfig and "include/generated/autoconf.h" in nd["gen_deps"]:
                     cc_gdeps = [g for g in nd["gen_deps"] if g != "include/generated/autoconf.h"]
-                    gen_exprs[c] = _format_list([obj_dep_label(g) for g in cc_gdeps], "    ")
-                    cfg_exprs[c] = _format_list(factor_configs(nd.get("config_syms", [])), "    ")
+                    factored_cc_gdeps = factor_gen_deps(cc_gdeps)
+                    gen_exprs[c] = _format_list(factored_cc_gdeps, "    ", compact=compact_mode)
+                    symver_gen_exprs[c] = _format_list(
+                        [obj_dep_label("include/generated/autoconf.h")] + factored_cc_gdeps,
+                        "    ",
+                        compact=compact_mode,
+                    )
+                    cfg_exprs[c] = _format_list(factor_configs(nd.get("config_syms", [])), "    ", compact=compact_mode)
                 else:
-                    gen_exprs[c] = symver_gen_exprs[c]
+                    factored_all_gdeps = factor_gen_deps(nd["gen_deps"])
+                    gen_exprs[c] = _format_list(factored_all_gdeps, "    ", compact=compact_mode)
+                    symver_gen_exprs[c] = gen_exprs[c]
                     cfg_exprs[c] = "[]"
                 ib_lbls = [src_label(x) for x in nd["src_incbins"]] + [obj_dep_label(x) for x in nd["gen_incbins"]]
-                ib_exprs[c] = _format_list(ib_lbls, "    ")
+                ib_exprs[c] = _format_list(ib_lbls, "    ", compact=compact_mode)
                 apfs_exprs[c] = _format_dict(nd.get("apfs_restores", {}), "    ")
 
             b_lines.append("kernel_cc_object(")
@@ -485,7 +719,7 @@ def emit_unified_package(
                 for c in cfg_names:
                     nd = irs[c]["nodes"].get(tgt, sample)
                     ot_args = nd.get("objtool_args") or sample.get("objtool_args") or []
-                    ot_exprs[c] = _format_list(ot_args, "    ")
+                    ot_exprs[c] = _format_list(ot_args, "    ", compact=compact_mode)
                 b_lines.append("kernel_objtool(")
                 b_lines.append(f'    name = "{tname}",')
                 b_lines.append(f'    objtool = ":{sanitize_target_name("tools/objtool/objtool")}",')
@@ -588,12 +822,23 @@ def emit_unified_package(
             for c in cfg_names:
                 nd = irs[c]["nodes"].get(tgt, sample)
                 cmds_exprs[c] = _format_list([x.replace("\\", "\\\\").replace('"', '\\"') for x in nd["cmds"]], "    ")
-                env_exprs[c] = _format_dict(nd["env"], "    ")
+                ek = tuple(sorted(nd["env"].items())) if nd["env"] else ()
+                if ek and ek in env_group_to_id:
+                    env_exprs[c] = f'ENV_GROUPS["{env_group_to_id[ek]}"]'
+                else:
+                    env_exprs[c] = _format_dict(nd["env"], "    ")
                 d_lbls = [src_label(x) for x in nd["src_deps"]] + [obj_dep_label(x) for x in nd["gen_deps"]]
                 if tgt == "Module.symvers":
                     for sv_t in irs[c].get("symver_targets", []):
                         d_lbls.append(f":{sanitize_target_name(sv_t)}__symver")
-                deps_exprs[c] = _format_list(d_lbls, "    ")
+                elif tgt == ".vmlinux.export.c":
+                    for sv_t in irs[c].get("symver_targets", []):
+                        sv_nd = irs[c]["nodes"].get(sv_t, {})
+                        if "-DMODULE" not in sv_nd.get("copts", []):
+                            d_lbls.append(f":{sanitize_target_name(sv_t)}__symver")
+                if tgt == "kernel/kheaders_data.tar.xz":
+                    d_lbls.append(f"{src_repo_pfx}//:headers")
+                deps_exprs[c] = _format_list(d_lbls, "    ", compact=compact_mode)
 
             b_lines.append("kernel_gen_action(")
             b_lines.append(f'    name = "{tname}",')

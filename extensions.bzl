@@ -169,7 +169,7 @@ _kernel_tag = tag_class(
         "config_name": attr.string(default = "default", doc = "Primary config name (useful when attaching extra linux_kernels.config tags)."),
         "compiler": attr.string(default = "clang", values = ["clang", "gcc"], doc = "Compiler for the primary config."),
         "gcc": attr.label(doc = "GCC toolchain repository anchor (e.g. '@gcc_toolchain_x86_64_16_2_0//:BUILD.bazel') when compiler='gcc'."),
-        "base_config": attr.string(default = "allnoconfig", doc = "Base Kconfig target ('allnoconfig', 'tinyconfig', 'defconfig', '*_defconfig', or '')."),
+        "base_config": attr.string(default = "allnoconfig", doc = "Base Kconfig target ('allnoconfig', 'tinyconfig', 'defconfig', 'allyesconfig', 'allmodconfig', 'alldefconfig', '*_defconfig', or '')."),
         "base_config_file": attr.label(doc = "Optional explicit base .config file label."),
         "fragments": attr.label_list(default = [], doc = "Kconfig fragment labels (watched for automatic invalidation)."),
         "targets": attr.string_list(default = ["vmlinux", "modules", "bzImage"], doc = "Kbuild top-level targets to trace and build."),

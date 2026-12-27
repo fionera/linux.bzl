@@ -1164,6 +1164,12 @@ def main() -> int:
         empty_host_o = os.path.join(out_dir, "share", "empty_host.o")
         _run(hc.compile_obj_cmd(stub_c, empty_host_o, []), cwd=None, env=env)
 
+    # Mark installed host binaries read-only (0555) so no downstream symlink can ever overwrite them
+    for fn in os.listdir(bin_dir):
+        fp = os.path.join(bin_dir, fn)
+        if os.path.isfile(fp) and not os.path.islink(fp):
+            os.chmod(fp, 0o555)
+
     manifest = {
         "host_os": args.host_os,
         "host_cpu": args.host_cpu,

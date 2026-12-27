@@ -117,13 +117,14 @@ def _linux_dynamic_kernel_impl(ctx):
         '  export KCONFIG_CONFIG=.config KCONFIG_AUTOCONFIG=include/config/auto.conf KCONFIG_AUTOHEADER=include/generated/autoconf.h KCONFIG_TRISTATE=include/config/tristate.conf && \\',
         ('  export LLVM=1 CLANG_FLAGS="-fintegrated-as" && \\' if target_cc.is_clang else '  export CLANG_FLAGS="" && \\'),
     ])
-    if base_cfg in ("allnoconfig", "tinyconfig"):
+    if base_cfg in ("allnoconfig", "tinyconfig", "allyesconfig", "allmodconfig", "alldefconfig"):
+        conf_flag = "--allnoconfig" if base_cfg == "tinyconfig" else ("--" + base_cfg)
         recipe_lines.append('  : > .seed.config && \\')
         if base_cfg == "tinyconfig":
             recipe_lines.append('  cat "$SRC_ABS/kernel/configs/tiny.config" >> .seed.config && \\')
         for fr in ctx.files.fragments:
             recipe_lines.append('  cat "$RL_EXECROOT/' + fr.path + '" >> .seed.config && \\')
-        recipe_lines.append('  KCONFIG_ALLCONFIG=.seed.config "$RL_EXECROOT/' + ctx.executable.kconfig_conf.path + '" --allnoconfig "$SRC_ABS/Kconfig" && \\')
+        recipe_lines.append('  KCONFIG_ALLCONFIG=.seed.config "$RL_EXECROOT/' + ctx.executable.kconfig_conf.path + '" ' + conf_flag + ' "$SRC_ABS/Kconfig" && \\')
     else:
         defcfg_name = "x86_64_defconfig" if (base_cfg == "defconfig" and srcarch == "x86") else ("multi_v7_defconfig" if (base_cfg == "defconfig" and srcarch == "arm") else base_cfg)
         recipe_lines.append('  "$RL_EXECROOT/' + ctx.executable.kconfig_conf.path + '" --defconfig="$SRC_ABS/arch/' + srcarch + '/configs/' + defcfg_name + '" "$SRC_ABS/Kconfig" && \\')

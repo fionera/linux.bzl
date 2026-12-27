@@ -1,0 +1,7 @@
+# Hermetic & reproducible overrides for allyesconfig / allmodconfig stress configs:
+# - Avoid external/auto-generated PEM signing key path inside kernel build
+CONFIG_MODULE_SIG_KEY=""
+# - Allow newer Clang warnings on legacy/staging drivers
+# CONFIG_WERROR is not set
+# - Disable /dev/urandom-seeded struct layout randomization for bit-reproducible builds
+CONFIG_RANDSTRUCT_NONE=y

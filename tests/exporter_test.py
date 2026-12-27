@@ -358,5 +358,157 @@ class ExporterUnitTests(unittest.TestCase):
         self.assertNotIn("@@@+linux_source_repository", b_txt)
         self.assertIn('base_config_file = "@@//:custom.config"', b_txt)
 
+
+    def test_split_kbuild_defines_and_order_safe_local_includes(self):
+        copts = [
+            "-O2",
+            "-I{{SRCTREE}}/arch/x86/include",
+            "-I{{SRCTREE}}/include",
+            "-I{{SRCTREE}}/drivers/net/ethernet",
+            "-Idrivers/net/ethernet",
+            "-DKBUILD_MODFILE=\"drivers/net/foo\"",
+            "-DKBUILD_BASENAME=\"foo\"",
+            "-DKBUILD_MODNAME=\"foo\"",
+            "-D__KBUILD_MODNAME=kmod_foo",
+        ]
+        base, extra = emit_bazel._split_kbuild_per_file_defines(copts)
+        self.assertEqual(base, ("-O2", "-I{{SRCTREE}}/arch/x86/include", "-I{{SRCTREE}}/include"))
+        self.assertIn("-D__KBUILD_MODNAME=kmod_foo", extra)
+        self.assertIn("-I{{SRCTREE}}/drivers/net/ethernet", extra)
+        self.assertIn("-Idrivers/net/ethernet", extra)
+
+        # If a global -I appears AFTER a local -I, keep local -I in base to preserve exact search order!
+        unsafe = ["-Idrivers/net/foo", "-I{{SRCTREE}}/include", "-D__KBUILD_MODNAME=kmod_foo"]
+        base2, extra2 = emit_bazel._split_kbuild_per_file_defines(unsafe)
+        self.assertIn("-Idrivers/net/foo", base2)
+        self.assertEqual(extra2, ["-D__KBUILD_MODNAME=kmod_foo"])
+
+    def test_emit_unified_package_compact_mode_bundles_and_env_groups(self):
+        shared_env = {"ARCH": "x86_64", "CPP": "{{CC}} -E"}
+        ir = {
+            "meta": {
+                "arch": "x86_64",
+                "srcarch": "x86",
+                "kernel_version": "6.12.123",
+                "compiler": "clang",
+                "variant": "base",
+                "base_config": "allyesconfig",
+                "fragments": ["//k:h.fragment"],
+                "config_sha256": "1" * 64,
+                "boot_image_rel": "vmlinux",
+            },
+            "aliases": {},
+            "in_tree_kos": [],
+            "in_tree_dtbs": [],
+            "symver_targets": [],
+            "sdk": {
+                "module_c_flags": ["-O2"],
+                "module_a_flags": ["-O2"],
+                "module_ld_flags": [],
+                "module_objtool_flags": [],
+                "generated_headers": [],
+                "has_objtool": False,
+                "module_common_o_rel": "",
+            },
+            "nodes": {
+                "include/generated/bounds.h": {
+                    "kind": "gen_action", "cmds": ["true"], "env": shared_env,
+                    "src_deps": [], "gen_deps": [], "out_rels": ["include/generated/bounds.h"],
+                },
+                "include/generated/asm-offsets.h": {
+                    "kind": "gen_action", "cmds": ["true"], "env": shared_env,
+                    "src_deps": [], "gen_deps": [], "out_rels": ["include/generated/asm-offsets.h"],
+                },
+                "init/a.o": {
+                    "kind": "cc_object", "src_tree": "src", "src_rel": "init/a.c",
+                    "copts": ["-O2", "-I{{SRCTREE}}/include", "-Iinit", "-D__KBUILD_MODNAME=kmod_a"],
+                    "src_hdrs": ["include/linux/a.h", "include/linux/b.h"],
+                    "gen_deps": ["include/generated/autoconf.h", "include/generated/bounds.h", "include/generated/asm-offsets.h"],
+                    "src_incbins": [], "gen_incbins": [], "config_syms": ["SMP", "MMU"], "objtool_args": None,
+                },
+                "init/b.o": {
+                    "kind": "cc_object", "src_tree": "src", "src_rel": "init/b.c",
+                    "copts": ["-O2", "-I{{SRCTREE}}/include", "-Imm", "-D__KBUILD_MODNAME=kmod_b"],
+                    "src_hdrs": ["include/linux/a.h", "include/linux/b.h", "mm/priv.h"],
+                    "gen_deps": ["include/generated/autoconf.h", "include/generated/bounds.h", "include/generated/asm-offsets.h"],
+                    "src_incbins": [], "gen_incbins": [], "config_syms": ["SMP"], "objtool_args": None,
+                },
+                "vmlinux": {
+                    "kind": "gen_action", "cmds": ["true"], "env": {},
+                    "src_deps": [], "gen_deps": ["init/a.o", "init/b.o"], "out_rels": ["vmlinux", "System.map"],
+                },
+            },
+        }
+        b_txt, gd_txt = emit_bazel.emit_unified_package(
+            {"allyes": ir}, "@@+linux_source_repository+linux_6_12", "k_allyes",
+            split_kconfig=True, repo_mode=True, compact_threshold=1,
+        )
+        self.assertIn("GEN_DEP_GROUPS = {", gd_txt)
+        self.assertIn("ENV_GROUPS = {", gd_txt)
+        self.assertIn('ENV_GROUPS["eg_0000"]', b_txt)
+        self.assertIn(":_gg_0000", b_txt)
+        self.assertIn(":_hg_0000", b_txt)
+        # Single shared FLAG_GROUP across init/a.o and init/b.o despite different -I and -D__KBUILD_MODNAME=!
+        self.assertEqual(gd_txt.count('"fg_'), 1)
+
+    def test_normalize_ir_postlink_merge_randstruct_and_vmlinux_export_decoupling(self):
+        import json
+        with tempfile.TemporaryDirectory() as td:
+            src = os.path.join(td, "src")
+            obj = os.path.join(td, "obj")
+            shim = os.path.join(td, "shim")
+            for d in ("init", "scripts/mod", "arch/x86/tools"):
+                os.makedirs(os.path.join(src, d), exist_ok=True)
+            for d in ("include/config", "include/generated", "scripts/basic", "scripts/mod", "arch/x86/boot/compressed", "fs/foo"):
+                os.makedirs(os.path.join(obj, d), exist_ok=True)
+            os.makedirs(shim, exist_ok=True)
+            with open(os.path.join(src, "init/main.c"), "w") as f:
+                f.write("int x;\n")
+            with open(os.path.join(obj, "include/config/auto.conf"), "w") as f:
+                f.write("CONFIG_MODULES=y\n")
+            for fn in ("scripts/basic/randstruct.seed", "include/generated/randstruct_hash.h", "System.map", "vmlinux.map", "vmlinux.o.map", "arch/x86/boot/compressed/vmlinux.relocs", ".vmlinux.export.c", "fs/foo/foo.mod.c", "vmlinux.o", "vmlinux"):
+                open(os.path.join(obj, fn), "w").close()
+            trace_p = os.path.join(td, "trace.jsonl")
+            recs = [
+                {"target": "scripts/basic/randstruct.seed", "cwd": obj, "phony": False, "deps": [], "also_make": [], "env": {},
+                 "lines": [{"cmd": f"{src}/scripts/gen-randstruct-seed.sh scripts/basic/randstruct.seed ./include/generated/randstruct_hash.h"}]},
+                {"target": "init/main.o", "cwd": obj, "phony": False, "deps": [], "also_make": [], "env": {},
+                 "lines": [{"cmd": f"{shim}/kbuild-cc -O2 -frandomize-layout-seed-file=./scripts/basic/randstruct.seed -c -o init/main.o {src}/init/main.c"}]},
+                {"target": "scripts/mod/modpost", "cwd": obj, "phony": False, "deps": [], "also_make": [], "env": {},
+                 "lines": [{"cmd": f"{shim}/kbuild-hostcc -o scripts/mod/modpost scripts/mod/modpost.o"}]},
+                {"target": "vmlinux.o", "cwd": obj, "phony": False, "deps": [{"name": "init/main.o", "phony": False}], "also_make": [], "env": {},
+                 "lines": [{"cmd": f"{shim}/kbuild-ld -r -o vmlinux.o -Map=vmlinux.o.map init/main.o"}]},
+                {"target": "Module.symvers", "cwd": obj, "phony": False, "deps": [{"name": "vmlinux.o", "phony": False}], "also_make": [], "env": {},
+                 "lines": [{"cmd": "scripts/mod/modpost -M -w -o Module.symvers -T modules.order vmlinux.o"}]},
+                {"target": ".vmlinux.export.o", "cwd": obj, "phony": False, "deps": [{"name": ".vmlinux.export.c", "phony": False}], "also_make": [], "env": {}, "lines": [{"cmd": f"{shim}/kbuild-cc -O2 -c -o .vmlinux.export.o .vmlinux.export.c"}]},
+                {"target": "vmlinux", "cwd": obj, "phony": False, "deps": [{"name": "vmlinux.o", "phony": False}, {"name": ".vmlinux.export.o", "phony": False}], "also_make": [], "env": {},
+                 "lines": [{"cmd": f"{src}/scripts/link-vmlinux.sh ld; {shim}/make -f {src}/arch/x86/Makefile.postlink vmlinux"}]},
+                {"target": "vmlinux", "cwd": obj, "phony": False, "deps": [], "also_make": [], "env": {},
+                 "lines": [{"cmd": "arch/x86/tools/relocs vmlinux > arch/x86/boot/compressed/vmlinux.relocs"}, {"cmd": f"{shim}/kbuild-objcopy --remove-section=.rel.* vmlinux"}]},
+            ]
+            with open(trace_p, "w") as f:
+                for r in recs:
+                    f.write(json.dumps(r) + "\n")
+            ir = normalize_ir.normalize_trace(
+                trace_p, src, obj, shim, {},
+                {"arch": "x86_64", "srcarch": "x86", "kernel_version": "6.12.123", "stub_cc_active": True},
+                ["vmlinux"],
+            )
+            # 1. randstruct.seed captured in init/main.o gen_incbins + randstruct_hash.h grouped!
+            self.assertIn("scripts/basic/randstruct.seed", ir["nodes"]["init/main.o"]["gen_incbins"])
+            self.assertEqual(ir["aliases"].get("include/generated/randstruct_hash.h"), "scripts/basic/randstruct.seed")
+            # 2. vmlinux preserved link-vmlinux.sh AND merged postlink relocs + objcopy + maps!
+            vm_cmds = " ".join(ir["nodes"]["vmlinux"]["cmds"])
+            self.assertIn("link-vmlinux.sh", vm_cmds)
+            self.assertIn("arch/x86/tools/relocs", vm_cmds)
+            self.assertIn("vmlinux.map", ir["nodes"]["vmlinux"]["out_rels"])
+            self.assertIn("vmlinux.o.map", ir["nodes"]["vmlinux.o"]["out_rels"])
+            # 3. scripts/mod/modpost did NOT get prep_cmd, and Module.symvers stripped trace-only -w!
+            self.assertFalse(any("modules.order" in c for c in ir["nodes"]["scripts/mod/modpost"]["cmds"]))
+            self.assertNotIn(" -w ", " ".join(ir["nodes"]["Module.symvers"]["cmds"]))
+            # 4. .vmlinux.export.c decoupled from Module.symvers when CONFIG_TRIM_UNUSED_KSYMS != y!
+            self.assertIn(".vmlinux.export.c", ir["nodes"])
+            self.assertNotIn(".vmlinux.export.c", ir["nodes"]["Module.symvers"]["out_rels"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,7 @@ load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 COREUTILS_APPLETS = ",".join([
     "basename", "cat", "chmod", "chown", "comm", "cp", "cut", "date", "dd",
     "dirname", "echo", "env", "expr", "false", "head", "id", "install",
-    "ln", "ls", "mkdir", "mktemp", "mv", "nproc", "od", "paste", "printf",
+    "ln", "ls", "md5sum", "mkdir", "mktemp", "mv", "nproc", "od", "paste", "printf",
     "pwd", "readlink", "realpath", "rm", "rmdir", "seq", "sha1sum", "sha256sum",
     "sleep", "sort", "split", "stat", "sync", "tail", "tee", "test", "[",
     "touch", "tr", "true", "uname", "uniq", "wc", "whoami", "yes",

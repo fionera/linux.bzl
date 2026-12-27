@@ -79,13 +79,14 @@ def _kernel_kconfig_impl(ctx):
     else:
         recipe_lines.append('export CLANG_FLAGS=""')
 
-    if base_cfg in ("allnoconfig", "tinyconfig"):
+    if base_cfg in ("allnoconfig", "tinyconfig", "allyesconfig", "allmodconfig", "alldefconfig"):
+        conf_flag = "--allnoconfig" if base_cfg == "tinyconfig" else ("--" + base_cfg)
         recipe_lines.append("rm -f .seed.config && : > .seed.config")
         if base_cfg == "tinyconfig":
             recipe_lines.append('cat "$srctree/kernel/configs/tiny.config" >> .seed.config')
         for fr in frag_rels:
             recipe_lines.append('cat "' + fr + '" >> .seed.config')
-        recipe_lines.append('KCONFIG_ALLCONFIG=.seed.config "' + conf_bin_rel + '" --allnoconfig "$srctree/Kconfig"')
+        recipe_lines.append('KCONFIG_ALLCONFIG=.seed.config "' + conf_bin_rel + '" ' + conf_flag + ' "$srctree/Kconfig"')
     elif base_cfg == "defconfig" or base_cfg.endswith("_defconfig"):
         if base_cfg == "defconfig":
             if ctx.attr.srcarch == "x86":

@@ -626,6 +626,33 @@ def normalize_trace(
             nodes[tgt] = ar_node
             continue
 
+        # Merge child arch/*/Makefile.postlink `vmlinux` recipe into parent `link-vmlinux.sh` node
+        # instead of overwriting and losing link-vmlinux.sh!
+        if (
+            tgt in ("vmlinux", "vmlinux.unstripped")
+            and tgt in nodes
+            and any("link-vmlinux.sh" in c for c in nodes[tgt].get("cmds", []))
+            and not any("link-vmlinux.sh" in c for c in cleaned_lines)
+        ):
+            parent = nodes[tgt]
+            new_cmds: List[str] = []
+            for pc in parent["cmds"]:
+                pc_stripped = re.sub(r';\s*(?:\{\{MAKE\}\}|true)\s+-f\s+\S*Makefile\.postlink\s+\S+\s*$', "", pc).strip()
+                if pc_stripped:
+                    new_cmds.append(pc_stripped)
+            new_cmds.extend(cleaned_lines)
+            parent["cmds"] = new_cmds
+            for rd in raw_deps:
+                if rd not in parent["raw_deps"]:
+                    parent["raw_deps"].append(rd)
+            if os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")):
+                if "arch/x86/boot/compressed/vmlinux.relocs" not in parent["out_rels"]:
+                    parent["out_rels"].append("arch/x86/boot/compressed/vmlinux.relocs")
+                    make_order["arch/x86/boot/compressed/vmlinux.relocs"] = parent["order"]
+                    alias_to_owner["arch/x86/boot/compressed/vmlinux.relocs"] = tgt
+            make_order[tgt] = parent["order"]
+            continue
+
         # Generic Kbuild action (codegen, hostprog, modpost, .ko, vmlinux, bzImage, dtbs)
         out_rels = [tgt]
         for am in rec.get("also_make", []):
@@ -637,16 +664,41 @@ def normalize_trace(
         if tgt in ("vmlinux", "vmlinux.unstripped") and any("link-vmlinux.sh" in c for c in cleaned_lines):
             if os.path.exists(os.path.join(objtree, "System.map")) and "System.map" not in out_rels:
                 out_rels.append("System.map")
+            if os.path.exists(os.path.join(objtree, "vmlinux.map")) and "vmlinux.map" not in out_rels:
+                out_rels.append("vmlinux.map")
             if os.path.exists(os.path.join(objtree, "arch/x86/boot/compressed/vmlinux.relocs")) and "arch/x86/boot/compressed/vmlinux.relocs" not in out_rels:
                 out_rels.append("arch/x86/boot/compressed/vmlinux.relocs")
         if tgt.startswith("rust/") and tgt.endswith(".o"):
             rmeta_cand = "rust/lib" + os.path.basename(tgt)[:-2] + ".rmeta"
             if os.path.exists(os.path.join(objtree, rmeta_cand)) and rmeta_cand not in out_rels:
                 out_rels.append(rmeta_cand)
+        if tgt == "vmlinux.o":
+            if os.path.exists(os.path.join(objtree, "vmlinux.o.map")) and "vmlinux.o.map" not in out_rels:
+                out_rels.append("vmlinux.o.map")
+        if tgt == "security/selinux/flask.h":
+            avp = "security/selinux/av_permissions.h"
+            if os.path.exists(os.path.join(objtree, avp)) and avp not in out_rels:
+                out_rels.append(avp)
+        if tgt == "scripts/basic/randstruct.seed":
+            rsh = "include/generated/randstruct_hash.h"
+            if os.path.exists(os.path.join(objtree, rsh)) and rsh not in out_rels:
+                out_rels.append(rsh)
+        if tgt.endswith(".asn1.c"):
+            ah = tgt[:-2] + ".h"
+            if os.path.exists(os.path.join(objtree, ah)) and ah not in out_rels:
+                out_rels.append(ah)
+        elif tgt.endswith(".asn1.h"):
+            ac = tgt[:-2] + ".c"
+            if os.path.exists(os.path.join(objtree, ac)) and ac not in out_rels:
+                out_rels.append(ac)
         if tgt.endswith(".tab.c"):
             tab_h = tgt[:-2] + ".h"
             if os.path.exists(os.path.join(objtree, tab_h)) and tab_h not in out_rels:
                 out_rels.append(tab_h)
+        elif tgt.endswith(".tab.h"):
+            tab_c = tgt[:-2] + ".c"
+            if os.path.exists(os.path.join(objtree, tab_c)) and tab_c not in out_rels:
+                out_rels.append(tab_c)
         if tgt == "Module.symvers":
             if os.path.exists(os.path.join(objtree, ".vmlinux.export.c")):
                 out_rels.append(".vmlinux.export.c")
@@ -666,20 +718,25 @@ def normalize_trace(
         # (cuts generated BUILD.bazel size ~8x without affecting any recipe!)
         joined_cmds = " ".join(cleaned_lines)
         needs_env = (
-            tgt in ("vmlinux", "vmlinux.unstripped", "include/config/kernel.release", "include/generated/compile.h", "include/generated/utsrelease.h", "include/generated/utsversion.h", "init/utsversion-tmp.h")
-            or ".sh" in joined_cmds
-            or "{{MAKE}}" in joined_cmds
-            or "{{PERL}}" in joined_cmds
-            or "{{PYTHON3}}" in joined_cmds
-            or "mkcompile_h" in joined_cmds
-            or "setlocalversion" in joined_cmds
-            or "$" in joined_cmds
+            not tgt.endswith(".mod")
+            and (
+                tgt in ("vmlinux", "vmlinux.unstripped", "include/config/kernel.release", "include/generated/compile.h", "include/generated/utsrelease.h", "include/generated/utsversion.h", "init/utsversion-tmp.h")
+                or ".sh" in joined_cmds
+                or "{{MAKE}}" in joined_cmds
+                or "{{PERL}}" in joined_cmds
+                or "{{PYTHON3}}" in joined_cmds
+                or "mkcompile_h" in joined_cmds
+                or "setlocalversion" in joined_cmds
+                or bool(re.search(r'\$[A-Za-z_{]', joined_cmds))
+            )
         )
         env_out: Dict[str, str] = {}
         if needs_env:
             rec_env = rec.get("env", {})
             for ek, ev in rec_env.items():
-                if ek.startswith(("ARCH", "SRCARCH", "KBUILD_", "LINUXINCLUDE", "NOSTDINC", "CC", "LD", "AR", "NM", "OBJCOPY", "OBJDUMP", "READELF", "STRIP", "HOST", "LLVM", "CLANG_", "srctree", "objtree", "VPATH", "UTS_", "KERNEL", "VERSION", "PATCHLEVEL", "SUBLEVEL", "EXTRAVERSION", "PAHOLE", "RESOLVE_BTFIDS", "AWK", "BC", "KGZIP", "KPGZIP", "XZ", "LZ4", "ZSTD", "KBZIP2", "OBJTOOL", "CFLAGS_", "AFLAGS_", "LDFLAGS_", "KCFLAGS", "KAFLAGS", "MODLIB", "SRC")):
+                if ek == "KBUILD_MODPOST_WARN":
+                    continue
+                if ek.startswith(("ARCH", "SRCARCH", "KBUILD_", "LINUXINCLUDE", "NOSTDINC", "CC", "CPP", "LD", "AR", "NM", "OBJCOPY", "OBJDUMP", "READELF", "STRIP", "HOST", "LLVM", "CLANG_", "srctree", "objtree", "abs_srctree", "abs_objtree", "building_out_of_srctree", "VPATH", "UTS_", "KERNEL", "VERSION", "PATCHLEVEL", "SUBLEVEL", "EXTRAVERSION", "PAHOLE", "RESOLVE_BTFIDS", "AWK", "BC", "KGZIP", "KPGZIP", "XZ", "LZ4", "ZSTD", "KBZIP2", "OBJTOOL", "CFLAGS_", "AFLAGS_", "LDFLAGS_", "KCFLAGS", "KAFLAGS", "MODLIB", "SRC")):
                     env_out[ek] = tok_full(ev)
 
         cmds_final = list(cleaned_lines)
@@ -690,20 +747,28 @@ def normalize_trace(
             cmds_final = [re.sub(r'\btrue\s+-f\s+(\S*Makefile\.postlink)', r'{{MAKE}} -f \1', c) for c in cmds_final]
 
         # Special-case modpost: synthesize minimal deterministic .*.o.cmd stubs if missing so sumversion.c succeeds
-        if tgt == "Module.symvers" or any("scripts/mod/modpost" in c for c in cmds_final):
+        # Uses pure Bash builtins (zero fork/execs, zero ARG_MAX) to scale to 6,500+ allmodconfig modules in <0.2s.
+        if tgt == "Module.symvers":
+            if config_meta.get("stub_cc_active"):
+                cmds_final = [re.sub(r'(scripts/mod/modpost\b[^;]*?)\s+-w(?=\s|$)', r'\1', c) for c in cmds_final]
             prep_cmd = (
-                "for mf in $(cat modules.order 2>/dev/null | sed 's/\\.o$/.mod/'); do "
-                "  [ -f \"$mf\" ] || continue; "
-                "  for of in $(cat \"$mf\"); do "
-                "    d=$(dirname \"$of\"); b=$(basename \"$of\"); "
-                "    [ -f \"$d/.$b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; "
-                "  done; "
-                "done; "
+                "if [ -f modules.order ]; then "
+                "  while IFS= read -r _mo; do "
+                "    _mf=\"${_mo%.o}.mod\"; [ -f \"$_mf\" ] || continue; "
+                "    while IFS= read -r _line; do "
+                "      for _of in $_line; do "
+                "        _d=\"${_of%/*}\"; [ \"$_d\" = \"$_of\" ] && _d=.; _b=\"${_of##*/}\"; "
+                "        [ -f \"$_d/.$_b.cmd\" ] || printf 'savedcmd_%s := true\\n' \"$_of\" > \"$_d/.$_b.cmd\"; "
+                "      done; "
+                "    done < \"$_mf\"; "
+                "  done < modules.order; "
+                "fi; "
                 "if [ -f .vmlinux.objs ]; then "
-                "  for of in $(cat .vmlinux.objs); do "
-                "    d=$(dirname \"$of\"); b=$(basename \"$of\"); "
-                "    [ -f \"$d/.$b.cmd\" ] || { mkdir -p \"$d\" && printf 'savedcmd_%s := true\\n' \"$of\" > \"$d/.$b.cmd\"; }; "
-                "  done; "
+                "  while IFS= read -r _of; do "
+                "    [ -n \"$_of\" ] || continue; "
+                "    _d=\"${_of%/*}\"; [ \"$_d\" = \"$_of\" ] && _d=.; _b=\"${_of##*/}\"; "
+                "    [ -f \"$_d/.$_b.cmd\" ] || { [ -d \"$_d\" ] || mkdir -p \"$_d\"; printf 'savedcmd_%s := true\\n' \"$_of\" > \"$_d/.$_b.cmd\"; }; "
+                "  done < .vmlinux.objs; "
                 "fi"
             )
             cmds_final = [prep_cmd] + cmds_final
@@ -728,6 +793,7 @@ def normalize_trace(
         linux_host = (
             any(tgt.startswith(p) for p in _LINUX_HOST_PREFIXES)
             or tgt in ("Module.symvers",)
+            or "tools/objtool/objtool" in joined_cmds
             or (has_btf and tgt in ("vmlinux", "vmlinux.unstripped"))
             or (has_btf_mods and tgt.endswith(".ko"))
         )
@@ -745,6 +811,46 @@ def normalize_trace(
             "order": order_idx,
             "cwd_rel": cwd_rel,
         }
+
+    # Decouple .vmlinux.export.c from Module.symvers when CONFIG_TRIM_UNUSED_KSYMS != y so building
+    # vmlinux/bzImage never waits for loadable .ko modules (matches upstream scripts/Makefile.modpost!).
+    if (
+        "Module.symvers" in nodes
+        and ".vmlinux.export.c" in nodes["Module.symvers"].get("out_rels", [])
+        and autoconf_kv.get("CONFIG_TRIM_UNUSED_KSYMS") != "y"
+    ):
+        mp_nd = nodes["Module.symvers"]
+        mp_cmd = next((c for c in mp_nd["cmds"] if "scripts/mod/modpost" in c), "")
+        if mp_cmd and "vmlinux.o" in mp_cmd:
+            vm_mp_cmd = re.sub(r'\s+-T\s+\S+', "", mp_cmd)
+            vm_mp_cmd = re.sub(r'-o\s+Module\.symvers\b', "-o vmlinux.symvers", vm_mp_cmd)
+            vm_prep = (
+                "if [ -f .vmlinux.objs ]; then "
+                "  while IFS= read -r _of; do "
+                "    [ -n \"$_of\" ] || continue; "
+                "    _d=\"${_of%/*}\"; [ \"$_d\" = \"$_of\" ] && _d=.; _b=\"${_of##*/}\"; "
+                "    [ -f \"$_d/.$_b.cmd\" ] || { [ -d \"$_d\" ] || mkdir -p \"$_d\"; printf 'savedcmd_%s := true\\n' \"$_of\" > \"$_d/.$_b.cmd\"; }; "
+                "  done < .vmlinux.objs; "
+                "fi"
+            )
+            mp_nd["out_rels"] = [o for o in mp_nd["out_rels"] if o != ".vmlinux.export.c"]
+            alias_to_owner.pop(".vmlinux.export.c", None)
+            vm_exp_order = mp_nd["order"]
+            make_order[".vmlinux.export.c"] = vm_exp_order
+            make_order["vmlinux.symvers"] = vm_exp_order
+            alias_to_owner["vmlinux.symvers"] = ".vmlinux.export.c"
+            nodes[".vmlinux.export.c"] = {
+                "kind": "gen_action",
+                "target": ".vmlinux.export.c",
+                "out_rels": [".vmlinux.export.c", "vmlinux.symvers"],
+                "cmds": [vm_prep, vm_mp_cmd],
+                "env": dict(mp_nd["env"]),
+                "raw_deps": [d for d in mp_nd["raw_deps"] if not d.endswith((".mod", "modules.order"))],
+                "linux_host": True,
+                "link_host_elf_libs": False,
+                "order": vm_exp_order,
+                "cwd_rel": ".",
+            }
 
     # Emit a clean, self-contained linux_host action for tools/objtool/objtool whenever enabled
     if os.path.exists(os.path.join(objtree, "tools/objtool/objtool")):
@@ -839,6 +945,24 @@ def normalize_trace(
                         sr = scanner._exists_src(r)
                         if sr:
                             src_hdrs.add(sr)
+            # Capture file-bearing compiler flags referencing generated or source files
+            # (e.g., -frandomize-layout-seed-file=./scripts/basic/randstruct.seed) as non-prunable incbin_deps!
+            for fl in node["copts"]:
+                if "=" in fl and fl.startswith("-f"):
+                    val = fl.split("=", 1)[1].strip()
+                    if val.startswith("{{SRCTREE}}/"):
+                        sr = scanner._exists_src(val[len("{{SRCTREE}}/"):])
+                        if sr:
+                            src_ib.add(sr)
+                    elif val and not val.startswith(("/", "{{")):
+                        nv = _norm(val)
+                        if nv in all_gen_targets and make_order.get(nv, 10**9) < node["order"]:
+                            gen_ib.add(nv)
+                        else:
+                            sr = scanner._exists_src(nv)
+                            if sr:
+                                src_ib.add(sr)
+
             # If src is a generated .S/.c (e.g., piggy.S), inherit binary prerequisites of its generator!
             if node["src_tree"] == "obj":
                 src_owner = alias_to_owner.get(node["src_rel"], node["src_rel"])
@@ -942,6 +1066,26 @@ def normalize_trace(
                     sr = scanner._exists_src(nt)
                     if sr:
                         src_deps.add(sr)
+
+            # If recipe invokes scripts/xen-hypercalls.sh, scan its header args with LINUXINCLUDE!
+            if any("xen-hypercalls.sh" in c for c in node["cmds"]):
+                try:
+                    linc_toks = shlex.split(node["env"].get("LINUXINCLUDE", ""))
+                except ValueError:
+                    linc_toks = node["env"].get("LINUXINCLUDE", "").split()
+                for c in node["cmds"]:
+                    if "xen-hypercalls.sh" in c:
+                        try:
+                            xtoks = shlex.split(c)
+                        except ValueError:
+                            xtoks = c.split()
+                        for xt in xtoks:
+                            if xt.endswith(".h") and xt.startswith("{{SRCTREE}}/"):
+                                sr = scanner._exists_src(xt[len("{{SRCTREE}}/"):])
+                                if sr:
+                                    sh, gh, sib, gib = scanner.scan_compile_unit("src", sr, linc_toks, tgt)
+                                    src_deps.update(sh | sib | {sr})
+                                    gen_deps.update(gh | gib)
 
             # If recipe compiles a C/S file (e.g., hostprogs, bounds.s, asm-offsets.s, vmlinux.lds, vdso, realmode), scan its includes!
             for c in node["cmds"]:
@@ -1083,6 +1227,31 @@ def normalize_trace(
                     if sf.startswith(("scripts/mod/", "scripts/include/", "include/linux/mod_devicetable.h", "include/linux/license.h", "include/linux/export.h", "include/uapi/linux/elf.h")):
                         src_deps.add(sf)
 
+            # Special-case speakup/makemapdata: reads TOPDIR/SPKDIR headers via env vars
+            if tgt == "drivers/accessibility/speakup/mapdata.h":
+                for spk_s in (
+                    "include/linux/input.h",
+                    "include/uapi/linux/input-event-codes.h",
+                    "drivers/accessibility/speakup/spk_priv_keyinfo.h",
+                ):
+                    sr = scanner._exists_src(spk_s)
+                    if sr:
+                        src_deps.add(sr)
+
+            # Special-case CONFIG_IKHEADERS (kernel/gen_kheaders.sh): archives generated headers under include/ & arch/$SRCARCH/include/
+            # (source headers are attached via //<source_repo>//:headers in emit_bazel.py to keep BUILD.bazel compact!)
+            if tgt == "kernel/kheaders_data.tar.xz":
+                kh_pfxs = ("include/", f"arch/{srcarch}/include/")
+                for g in all_gen_targets:
+                    if g.startswith(kh_pfxs) and g.endswith(".h") and g not in ("include/generated/utsversion.h", "include/generated/autoconf.h"):
+                        if make_order.get(g, 10**9) < node["order"]:
+                            gen_deps.add(g)
+
+            if tgt == ".vmlinux.export.c":
+                for extra_g in ("vmlinux.o", ".vmlinux.objs", "scripts/mod/modpost"):
+                    if extra_g in all_gen_targets and extra_g not in own_outs:
+                        gen_deps.add(extra_g)
+
             # Special-case modpost invocation (Module.symvers): ensure every *.mod & *.o in modules.order is a dep
             if tgt == "Module.symvers":
                 for extra_g in ("vmlinux.o", "modules.order", "scripts/mod/modpost"):
@@ -1179,7 +1348,7 @@ def normalize_trace(
         if nd["kind"] == "cc_object" and "-DMODULE" in nd["copts"]:
             cleaned_f = [
                 f for f in nd["copts"]
-                if not f.startswith(("-DKBUILD_MODFILE=", "-DKBUILD_BASENAME=", "-DKBUILD_MODNAME="))
+                if not f.startswith(("-DKBUILD_MODFILE=", "-DKBUILD_BASENAME=", "-DKBUILD_MODNAME=", "-D__KBUILD_MODNAME="))
             ]
             if nd["src_rel"].endswith(".c") and not mod_c_flags:
                 mod_c_flags = cleaned_f

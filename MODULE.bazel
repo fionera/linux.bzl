@@ -252,6 +252,30 @@ linux_kernels.kernel(
     variant = "base",
 )
 
+# Stress-test x86_64 Linux 6.12 allyesconfig & allmodconfig (100% lazy — traced only when built/queried)
+linux_kernels.kernel(
+    name = "kernel_x86_64_allyes_6_12",
+    arch = "x86_64",
+    base_config = "allyesconfig",
+    config_name = "clang_allyes",
+    fragments = ["//examples/allconfig:hermetic.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+linux_kernels.kernel(
+    name = "kernel_x86_64_allmod_6_12",
+    arch = "x86_64",
+    base_config = "allmodconfig",
+    config_name = "clang_allmod",
+    fragments = ["//examples/allconfig:hermetic.fragment"],
+    kernel_version = "6.12.123",
+    source = "@linux_6_12//:Makefile",
+    targets = ["vmlinux", "modules", "bzImage"],
+    variant = "base",
+)
+
 use_repo(
     linux_kernels,
     "kernel_arm64_6_12",
@@ -262,4 +286,6 @@ use_repo(
     "kernel_riscv64_6_12",
     "kernel_x86_64_6_12",
     "kernel_x86_64_6_18",
+    "kernel_x86_64_allmod_6_12",
+    "kernel_x86_64_allyes_6_12",
 )

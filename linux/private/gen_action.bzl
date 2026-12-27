@@ -120,12 +120,19 @@ def _kernel_gen_action_impl(ctx):
         'export BISON_PKGDATADIR="$RL_EXECROOT/' + bison_data + '"',
         'export M4="$RL_EXECROOT/' + m4_tc.m4_tool.executable.path + '"',
     ]
+    seen_out_dirs = {}
+    out_dirs = []
     for f in out_files:
         rel_dir = relative_path(objtree_root, f.dirname)
-        if rel_dir != ".":
-            script_lines.append('mkdir -p "' + rel_dir + '"')
+        if rel_dir != "." and rel_dir not in seen_out_dirs:
+            seen_out_dirs[rel_dir] = True
+            out_dirs.append(rel_dir)
     for d in ctx.attr.extra_mkdirs:
-        script_lines.append('mkdir -p "' + d + '"')
+        if d != "." and d not in seen_out_dirs:
+            seen_out_dirs[d] = True
+            out_dirs.append(d)
+    for i in range(0, len(out_dirs), 64):
+        script_lines.append("mkdir -p " + " ".join(['"' + d + '"' for d in out_dirs[i:i + 64]]))
     # Create parent dirs before any relative `/../` path segment (e.g. arch/x86/boot/compressed/../voffset.h)
     seen_dotdot = {}
     for cmd in ctx.attr.cmds:
