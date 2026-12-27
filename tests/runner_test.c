@@ -323,6 +323,43 @@ static void test_qemu_boot_runner_markers_and_timeout(
     printf("PASS: test_qemu_boot_runner_markers_and_timeout\n");
 }
 
+
+static void test_exec_runner_fragment_verification(const char *exec_runner, const char *toybox, const char *tmpdir) {
+    char dotcfg[PATH_MAX], frag_ok[PATH_MAX], frag_bad[PATH_MAX];
+    snprintf(dotcfg, sizeof(dotcfg), "%s/dot.config", tmpdir);
+    snprintf(frag_ok, sizeof(frag_ok), "%s/ok.fragment", tmpdir);
+    snprintf(frag_bad, sizeof(frag_bad), "%s/bad.fragment", tmpdir);
+
+    FILE *f = fopen(dotcfg, "wb"); assert(f);
+    fputs("CONFIG_64BIT=y\nCONFIG_MODULES=y\n# CONFIG_SWAP is not set\n", f);
+    fclose(f);
+
+    /* Valid fragment + dropped option explicitly annotated with # nocheck */
+    f = fopen(frag_ok, "wb"); assert(f);
+    fputs("CONFIG_64BIT=y\n# CONFIG_SWAP is not set\nCONFIG_DROPPED_OK=y # nocheck\n", f);
+    fclose(f);
+
+    /* Fragment with silently dropped option (must FAIL!) */
+    f = fopen(frag_bad, "wb"); assert(f);
+    fputs("CONFIG_64BIT=y\nCONFIG_MISSING_DEP=y\n", f);
+    fclose(f);
+
+    char *argv_ok[] = {
+        (char *)exec_runner,
+        "--verify-dot-config", dotcfg, "--verify-fragment", frag_ok,
+        "--", (char *)toybox, "true", NULL,
+    };
+    assert(run_cmd(argv_ok) == 0);
+
+    char *argv_bad[] = {
+        (char *)exec_runner,
+        "--verify-dot-config", dotcfg, "--verify-fragment", frag_bad,
+        "--", (char *)toybox, "true", NULL,
+    };
+    assert(run_cmd(argv_bad) != 0);
+    printf("PASS: test_exec_runner_fragment_verification\n");
+}
+
 int main(void) {
     char tmpdir[] = "/tmp/rl_runner_test_XXXXXX";
     assert(mkdtemp(tmpdir) != NULL);
@@ -346,6 +383,7 @@ int main(void) {
     }
 
     test_exec_runner_sha256_gate(exec_runner, toybox, tmpdir);
+    test_exec_runner_fragment_verification(exec_runner, toybox, tmpdir);
     test_cc_runner_apfs_restore_and_rustc_depinfo(cc_runner, bash_bin, tmpdir);
     test_initramfs_builder_determinism(initramfs_builder, tmpdir);
     char cwd[PATH_MAX], abs_bash[PATH_MAX];

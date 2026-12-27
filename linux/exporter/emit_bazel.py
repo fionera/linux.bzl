@@ -1,6 +1,7 @@
 """Lossless multi-config / multi-compiler unified Bazel static graph emitter."""
 
 import hashlib
+import json
 import re
 from collections import Counter
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -376,6 +377,20 @@ def emit_unified_package(
     if all_aliases:
         b_lines.append("")
 
+    # Collect compact zero-rebuild compile_commands manifest (first config base)
+    cc_manifest_units: List[Dict[str, Any]] = []
+    for _t in sorted(first_ir["nodes"].keys()):
+        _nd = first_ir["nodes"][_t]
+        if _nd["kind"] == "cc_object":
+            _base, _extra = _split_kbuild_per_file_defines(_nd["copts"])
+            cc_manifest_units.append({
+                "src_tree": _nd["src_tree"],
+                "src_rel": _nd["src_rel"],
+                "out_rel": _t,
+                "fg": intern_flag_group(_base),
+                "extra": _extra,
+            })
+
     # Emit every reachable target node
     for tgt in sorted(all_targets):
         present_cfgs = [c for c in cfg_names if tgt in irs[c]["nodes"]]
@@ -600,10 +615,15 @@ def emit_unified_package(
     dtb_exprs = {c: _format_list([obj_dep_label(d) for d in irs[c].get("in_tree_dtbs", [])], "    ") for c in cfg_names}
     sdk_gen_hdrs = sorted({h for c in cfg_names for h in irs[c]["sdk"]["generated_headers"]})
 
+    b_lines.append("# Zero-rebuild compile_commands.json manifest")
+    b_lines.append("exports_files(['compile_commands_manifest.json'])")
     b_lines.append("# Fixed public kernel contract")
     b_lines.append("kernel_sdk(")
     b_lines.append('    name = "kernel",')
     b_lines.append(f'    arch = "{first_meta["arch"]}",')
+    b_lines.append(f'    bpftool = "@{source_repo}//:bpftool",')
+    b_lines.append('    compile_commands_manifest = ":compile_commands_manifest.json",')
+    b_lines.append(f'    dtb_headers = ["@{source_repo}//:dtb_headers"],')
     dtb_s = _emit_select_expr(dtb_exprs, cfg_metas, single_cfg)
     if dtb_s != "[]":
         b_lines.append(f'    dtbs = {dtb_s},')
@@ -627,6 +647,8 @@ def emit_unified_package(
         b_lines.append(f'    modules_builtin = "{obj_dep_label("modules.builtin")}",')
     if "modules.builtin.modinfo" in all_targets:
         b_lines.append(f'    modules_builtin_modinfo = "{obj_dep_label("modules.builtin.modinfo")}",')
+    if "modules.builtin.ranges" in all_targets:
+        b_lines.append(f'    modules_builtin_ranges = "{obj_dep_label("modules.builtin.ranges")}",')
     if "modules.order" in all_targets:
         b_lines.append(f'    modules_order = "{obj_dep_label("modules.order")}",')
     if first_ir["sdk"].get("has_objtool"):
@@ -684,6 +706,8 @@ def emit_unified_package(
         b_lines.append(f'alias(name = "modules_builtin", actual = "{obj_dep_label("modules.builtin")}")')
     if "modules.builtin.modinfo" in all_targets:
         b_lines.append(f'alias(name = "modules_builtin_modinfo", actual = "{obj_dep_label("modules.builtin.modinfo")}")')
+    if "modules.builtin.ranges" in all_targets:
+        b_lines.append(f'alias(name = "modules_builtin_ranges", actual = "{obj_dep_label("modules.builtin.ranges")}")')
     # Expose friendly aliases for each in-tree .ko by basename (e.g., :configfs_ko)
     seen_ko_alias: Set[str] = set()
     for c in cfg_names:
@@ -703,3 +727,23 @@ def emit_unified_package(
     b_lines.append("")
 
     return "\n".join(b_lines), "\n".join(gd_lines)
+
+
+def build_compile_commands_manifest_json(irs: Dict[str, Dict[str, Any]]) -> str:
+    """Builds compact JSON manifest of kernel compile units for zero-rebuild compile_commands.json."""
+    first_ir = irs[sorted(irs.keys())[0]]
+    fg_map: Dict[Tuple[str, ...], str] = {}
+    fgs: Dict[str, List[str]] = {}
+    units: List[Dict[str, Any]] = []
+    for t in sorted(first_ir["nodes"].keys()):
+        nd = first_ir["nodes"][t]
+        if nd["kind"] != "cc_object":
+            continue
+        base, extra = _split_kbuild_per_file_defines(nd["copts"])
+        gid = fg_map.get(base)
+        if gid is None:
+            gid = f"fg_{len(fgs):04d}"
+            fg_map[base] = gid
+            fgs[gid] = list(base)
+        units.append({"src_tree": nd["src_tree"], "src_rel": nd["src_rel"], "out_rel": t, "fg": gid, "extra": extra})
+    return json.dumps({"flag_groups": fgs, "units": units}, separators=(",", ":"))

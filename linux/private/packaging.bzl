@@ -1,3 +1,5 @@
+load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 """Zero-shell packaging rules: linux_uapi_headers, linux_modules_install, linux_initramfs."""
 
 load(
@@ -89,8 +91,15 @@ def _linux_uapi_headers_impl(ctx):
         use_default_shell_env = False,
     )
 
+    cc_info = CcInfo(
+        compilation_context = cc_common.create_compilation_context(
+            headers = depset([out_dir]),
+            system_includes = depset([out_dir.path]),
+        ),
+    )
     return [
         DefaultInfo(files = depset([out_dir])),
+        cc_info,
         LinuxUapiHeadersInfo(
             include_dir = out_dir,
             arch = ctx.attr.arch,

@@ -6,6 +6,7 @@ zero_shell_py_test(
     main = "exporter_test.py",
     srcs = [
         "//linux/exporter:emit_bazel.py",
+        "//linux/exporter:emit_compile_commands.py",
         "//linux/exporter:emit_rust_project.py",
         "//linux/exporter:normalize_ir.py",
         "//linux/exporter:scan_includes.py",

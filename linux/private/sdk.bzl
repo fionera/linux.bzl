@@ -1,6 +1,6 @@
 """Public kernel facade rule exporting LinuxKernelInfo and KernelSdkInfo."""
 
-load("//linux:providers.bzl", "KernelConfigInfo", "KernelSdkInfo", "LinuxKernelInfo")
+load("//linux:providers.bzl", "KernelCompileCommandsInfo", "KernelConfigInfo", "KernelSdkInfo", "LinuxKernelInfo")
 
 def _kernel_sdk_impl(ctx):
     cfg = ctx.attr.kconfig[KernelConfigInfo]
@@ -25,6 +25,7 @@ def _kernel_sdk_impl(ctx):
         modules_order = ctx.file.modules_order,
         modules_builtin = ctx.file.modules_builtin,
         modules_builtin_modinfo = ctx.file.modules_builtin_modinfo,
+        modules_builtin_ranges = ctx.file.modules_builtin_ranges,
         dtbs = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.dtbs]),
     )
 
@@ -41,6 +42,7 @@ def _kernel_sdk_impl(ctx):
             direct = [cfg.autoconf_h, cfg.auto_conf],
             transitive = [t[DefaultInfo].files for t in ctx.attr.generated_headers],
         ),
+        dtb_headers = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.dtb_headers]),
         srctree_root = srctree_root,
         objtree_root = objtree_root,
         case_rename_map = dict(ctx.attr.case_rename_map),
@@ -54,6 +56,7 @@ def _kernel_sdk_impl(ctx):
         modpost = ctx.file.modpost,
         objtool = ctx.file.objtool,
         resolve_btfids = ctx.file.resolve_btfids,
+        bpftool = ctx.file.bpftool,
         sign_file = ctx.file.sign_file,
         genksyms = ctx.file.genksyms,
         gendwarfksyms = ctx.file.gendwarfksyms,
@@ -76,10 +79,12 @@ def _kernel_sdk_impl(ctx):
         ),
     )
 
+    cc_frags = [ctx.file.compile_commands_manifest] if ctx.file.compile_commands_manifest != None else []
     return [
         DefaultInfo(files = depset([image])),
         k_info,
         sdk_info,
+        KernelCompileCommandsInfo(fragments = depset(cc_frags)),
     ]
 
 kernel_sdk = rule(
@@ -99,8 +104,11 @@ kernel_sdk = rule(
         "modules_order": attr.label(allow_single_file = True),
         "modules_builtin": attr.label(allow_single_file = True),
         "modules_builtin_modinfo": attr.label(allow_single_file = True),
+        "modules_builtin_ranges": attr.label(allow_single_file = True),
         "dtbs": attr.label_list(allow_files = True, default = []),
         "source_headers": attr.label_list(allow_files = True, default = []),
+        "dtb_headers": attr.label_list(allow_files = True, default = []),
+        "compile_commands_manifest": attr.label(allow_single_file = True),
         "generated_headers": attr.label_list(allow_files = True, default = []),
         "case_rename_map": attr.string_dict(default = {}),
         "module_lds": attr.label(allow_single_file = True, mandatory = True),
@@ -112,6 +120,7 @@ kernel_sdk = rule(
         "modpost": attr.label(allow_single_file = True, mandatory = True),
         "objtool": attr.label(allow_single_file = True),
         "resolve_btfids": attr.label(allow_single_file = True),
+        "bpftool": attr.label(allow_single_file = True),
         "sign_file": attr.label(allow_single_file = True),
         "genksyms": attr.label(allow_single_file = True),
         "gendwarfksyms": attr.label(allow_single_file = True),

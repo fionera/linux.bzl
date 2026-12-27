@@ -3,9 +3,31 @@
 load("//linux/repos:apfs_collisions.bzl", "APFS_COLLISION_RESTORE", "build_archive_rename_map")
 load("//linux/repos:catalog.bzl", "LINUX_CATALOG")
 
+_RESERVED_MAKE_VARS = {
+    "O": True,
+    "M": True,
+    "ARCH": True,
+    "SRCARCH": True,
+    "CC": True,
+    "LD": True,
+    "AS": True,
+    "AR": True,
+    "NM": True,
+    "OBJCOPY": True,
+    "OBJDUMP": True,
+    "READELF": True,
+    "STRIP": True,
+    "LLVM": True,
+    "HOSTCC": True,
+    "HOSTCXX": True,
+    "SHELL": True,
+    "CONFIG_SHELL": True,
+    "KBUILD_OUTPUT": True,
+}
+
 _SOURCE_REPO_BUILD = """load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
-load("@rules_linux//linux/repos:kconfig_gen.bzl", "linux_bison", "linux_flex")
+load("@rules_linux//linux/repos:kconfig_gen.bzl", "linux_bison", "linux_bpf_helper_defs", "linux_flex")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -57,6 +79,19 @@ filegroup(
             "samples/**",
             "Documentation/**",
         ],
+        exclude_directories = 1,
+    ),
+)
+
+filegroup(
+    name = "dtb_headers",
+    srcs = glob(
+        [
+            "include/dt-bindings/**",
+            "arch/**/boot/dts/**",
+        ],
+        allow_empty = True,
+        exclude = ["scripts/dtc/include-prefixes/**"],
         exclude_directories = 1,
     ),
 )
@@ -117,7 +152,6 @@ cc_library(
     ],
 )
 
-
 filegroup(
     name = "uapi_files",
     srcs = glob(
@@ -152,7 +186,6 @@ cc_binary(
         "-Wno-sign-compare",
     ],
 )
-
 
 cc_binary(
     name = "sign_file",
@@ -192,7 +225,135 @@ cc_binary(
     ],
     deps = [":kconfig_hdrs"],
 )
+
+# ---------------------------------------------------------------------------
+# 100% from-source in-tree libbpf + bootstrap bpftool (btf dump, gen skeleton)
+# ---------------------------------------------------------------------------
+linux_bpf_helper_defs(
+    name = "bpf_helper_defs",
+    bpf_uapi_h = "include/uapi/linux/bpf.h",
+    out = "tools/lib/bpf/bpf_helper_defs.h",
+    script = "scripts/bpf_doc.py",
+)
+
+cc_library(
+    name = "tools_uapi_hdrs",
+    hdrs = glob(
+        [
+            "tools/include/**/*.h",
+            "tools/arch/**/include/**/*.h",
+        ],
+        allow_empty = True,
+        exclude_directories = 1,
+    ),
+    includes = [
+        "tools/include",
+        "tools/include/uapi",
+    ],
+)
+
+cc_library(
+    name = "libbpf_hdrs",
+    hdrs = glob(["tools/lib/bpf/*.h"]) + [":bpf_helper_defs"],
+    include_prefix = "bpf",
+    strip_include_prefix = "tools/lib/bpf",
+)
+
+cc_library(
+    name = "libbpf",
+    srcs = glob(["tools/lib/bpf/*.c"]),
+    hdrs = glob(["tools/lib/bpf/*.h"]),
+    copts = [
+        "-O2",
+        "-D_GNU_SOURCE",
+        "-D__EXPORTED_HEADERS__",
+        "-Wno-sign-compare",
+        "-Wno-unused-parameter",
+        "-Wno-unused-function",
+        "-Wno-missing-field-initializers",
+        "-Wno-deprecated-declarations",
+    ],
+    deps = [
+        ":libbpf_hdrs",
+        ":tools_uapi_hdrs",
+        "@elfutils//:elf",
+        "@zlib//:zlib",
+    ],
+)
+
+cc_binary(
+    name = "bpftool",
+    srcs = [
+        "tools/bpf/bpftool/btf.c",
+        "tools/bpf/bpftool/common.c",
+        "tools/bpf/bpftool/gen.c",
+        "tools/bpf/bpftool/json_writer.c",
+        "tools/bpf/bpftool/json_writer.h",
+        "tools/bpf/bpftool/main.c",
+        "tools/bpf/bpftool/main.h",
+        "tools/bpf/bpftool/rules_linux_bpftool_cfg.h",
+    ] + glob(
+        [
+            "tools/bpf/bpftool/sign.c",
+            "kernel/bpf/disasm.h",
+        ],
+        allow_empty = True,
+    ),
+    copts = [
+        "-O2",
+        "-D_GNU_SOURCE",
+        "-DBPFTOOL_BOOTSTRAP",
+        "-include",
+        "tools/bpf/bpftool/rules_linux_bpftool_cfg.h",
+        "-D__EXPORTED_HEADERS__",
+        "-Ikernel/bpf",
+        "-Wno-unused-parameter",
+        "-Wno-unused-function",
+        "-Wno-missing-field-initializers",
+        "-Wno-sign-compare",
+        "-Wno-deprecated-declarations",
+    ],
+    deps = [
+        ":libbpf",
+        ":libbpf_hdrs",
+        ":tools_uapi_hdrs",
+        "@elfutils//:elf",
+        "@openssl//:crypto",
+        "@zlib//:zlib",
+    ],
+)
 """
+
+def _relocate_tools_build_markers(repository_ctx):
+    """Relocates tools/**/Build -> Build.linux-bzl so macOS APFS / Windows never treat them as Bazel BUILD files."""
+    tools_root = repository_ctx.path("tools")
+    if not tools_root.exists:
+        return
+    stack = [("tools", tools_root)]
+    for _ in range(100000):
+        if not stack:
+            break
+        rel_dir, cur = stack.pop()
+        for child in cur.readdir():
+            child_rel = rel_dir + "/" + child.basename
+            if child.is_dir:
+                stack.append((child_rel, child))
+            elif child.basename == "Build":
+                content = repository_ctx.read(child_rel)
+                repository_ctx.file(rel_dir + "/Build.linux-bzl", content, executable = False)
+                repository_ctx.delete(child_rel)
+
+    mk_build = "tools/build/Makefile.build"
+    if repository_ctx.path(mk_build).exists:
+        txt = repository_ctx.read(mk_build)
+        needle = "build-file := $(dir)/Build"
+        if needle in txt:
+            txt = txt.replace(
+                needle,
+                "build-file := $(if $(wildcard $(dir)/Build),$(dir)/Build,$(dir)/Build.linux-bzl)",
+                1,
+            )
+            repository_ctx.file(mk_build, txt, executable = False)
 
 def _linux_source_repository_impl(repository_ctx):
     version = repository_ctx.attr.version
@@ -231,23 +392,69 @@ def _linux_source_repository_impl(repository_ctx):
     for p in repository_ctx.attr.patches:
         repository_ctx.patch(p, strip = repository_ctx.attr.patch_strip)
 
-    # Apply optional in-tree vendor overlays
+    # Relocate tools/**/Build unconditionally for cross-OS macOS APFS & Windows Bazel package hygiene
+    _relocate_tools_build_markers(repository_ctx)
+
+    # Apply optional in-tree vendor overlays (stripping exact BUILD/BUILD.bazel & rejecting case-only markers!)
     for dest_dir, marker_label in repository_ctx.attr.source_overlays.items():
         marker_path = repository_ctx.path(marker_label)
         src_root = marker_path.dirname
-        # Recursively symlink files from src_root into dest_dir using pure Starlark worklist
         stack = [("", src_root)]
         for _ in range(100000):
             if not stack:
                 break
             rel_prefix, cur_dir = stack.pop()
             for child in cur_dir.readdir():
-                child_rel = (rel_prefix + "/" + child.basename) if rel_prefix else child.basename
+                bn = child.basename
+                child_rel = (rel_prefix + "/" + bn) if rel_prefix else bn
                 if child.is_dir:
-                    if child.basename != ".git":
+                    if bn != ".git":
                         stack.append((child_rel, child))
                 else:
+                    if bn in ("BUILD", "BUILD.bazel"):
+                        continue
+                    if bn.lower() in ("build", "build.bazel"):
+                        fail(
+                            "linux_source_repository '{}': source_overlay '{}' contains case-colliding Bazel package marker '{}' (would break macOS/Windows globs)".format(
+                                repository_ctx.name,
+                                dest_dir,
+                                child_rel,
+                            ),
+                        )
                     repository_ctx.symlink(child, dest_dir.rstrip("/") + "/" + child_rel)
+
+    # Optional vendor Kconfig roots -> append `source "..."` into root Kconfig
+    if repository_ctx.attr.module_kconfig_roots:
+        kc_txt = repository_ctx.read("Kconfig")
+        add_lines = ["", "# Vendor Kconfig roots injected by rules_linux"]
+        for kr in repository_ctx.attr.module_kconfig_roots:
+            add_lines.append('source "{}"'.format(kr.lstrip("/")))
+        repository_ctx.file("Kconfig", kc_txt + "\n".join(add_lines) + "\n", executable = False)
+
+    # Optional vendor Kbuild roots & make vars -> append into drivers/Makefile + top Makefile
+    if repository_ctx.attr.module_make_vars:
+        mk_lines = ["", "# Vendor make variables injected by rules_linux"]
+        for k, v in sorted(repository_ctx.attr.module_make_vars.items()):
+            if k in _RESERVED_MAKE_VARS:
+                fail("linux_source_repository '{}': module_make_vars cannot override reserved Kbuild variable '{}'".format(
+                    repository_ctx.name,
+                    k,
+                ))
+            mk_lines.append("export {} := {}".format(k, v))
+        mk_txt = repository_ctx.read("Makefile")
+        repository_ctx.file("Makefile", mk_txt + "\n".join(mk_lines) + "\n", executable = False)
+
+    if repository_ctx.attr.module_kbuild_roots:
+        kb_lines = ["", "# Vendor Kbuild module roots injected by rules_linux"]
+        for kdir, guard in sorted(repository_ctx.attr.module_kbuild_roots.items()):
+            dclean = kdir.strip("/") + "/"
+            if guard:
+                g = guard if guard.startswith("CONFIG_") else ("CONFIG_" + guard)
+                kb_lines.append("obj-$({}) += {}".format(g, dclean))
+            else:
+                kb_lines.append("obj-m += {}".format(dclean))
+        kb_txt = repository_ctx.read("Kbuild")
+        repository_ctx.file("Kbuild", kb_txt + "\n".join(kb_lines) + "\n", executable = False)
 
     # Verify Makefile version matches requested version
     makefile = repository_ctx.read("Makefile")
@@ -275,6 +482,11 @@ def _linux_source_repository_impl(repository_ctx):
             case_map_lines.append('    "{}": "{}",'.format(renamed, canon))
         case_map_lines.append("}")
     repository_ctx.file("metadata.bzl", "\n".join(case_map_lines) + "\n")
+    repository_ctx.file(
+        "tools/bpf/bpftool/rules_linux_bpftool_cfg.h",
+        '#define PACKAGE "bpftool"\n#define BPFTOOL_VERSION "7.5.0"\n',
+        executable = False,
+    )
     repository_ctx.file("BUILD.bazel", _SOURCE_REPO_BUILD)
 
 linux_source_repository = repository_rule(
@@ -291,11 +503,23 @@ linux_source_repository = repository_rule(
             allow_files = True,
             doc = "In-tree destination directory -> marker file inside an external vendor driver repository.",
         ),
+        "module_kbuild_roots": attr.string_dict(
+            default = {},
+            doc = "Vendor Kbuild subdirectory -> optional CONFIG_* guard symbol (e.g. {'drivers/vendor/foo': 'CONFIG_VENDOR_FOO'}).",
+        ),
+        "module_kconfig_roots": attr.string_list(
+            default = [],
+            doc = "Relative paths to vendor Kconfig files sourced from the root Kconfig.",
+        ),
+        "module_make_vars": attr.string_dict(
+            default = {},
+            doc = "Non-reserved vendor Make variables exported into the top-level Makefile.",
+        ),
         "case_safe_mode": attr.string(
             default = "auto",
             values = ["auto", "always", "off"],
             doc = "macOS APFS 13-pair case-collision renaming mode.",
         ),
     },
-    doc = "Fetches and exposes an upstream Linux kernel source archive with zero-shell kconfig_conf and APFS safety.",
+    doc = "Fetches and exposes an upstream Linux kernel source archive with zero-shell kconfig_conf, bpftool, tools/**/Build relocation, and APFS safety.",
 )

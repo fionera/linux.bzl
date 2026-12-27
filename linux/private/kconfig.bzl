@@ -116,6 +116,9 @@ def _kernel_kconfig_impl(ctx):
         'if grep -q "^CONFIG_MODULE_SIG=y$" include/config/auto.conf && grep -q "^CONFIG_MODULE_SIG_KEY=\"certs/signing_key.pem\"$" include/config/auto.conf; then echo "ERROR: Ephemeral certs/signing_key.pem auto-generation is forbidden for reproducible builds. Set CONFIG_MODULE_SIG_KEY=\"\" and use linux_sign_module(), or pin a deterministic key." >&2; exit 1; fi',
     ])
 
+    if ctx.attr.check_fragments and frag_rels:
+        vf_args = " ".join(['--verify-fragment "' + fr + '"' for fr in frag_rels])
+        recipe_lines.append('"{runner}" --verify-dot-config .config {vfa} -- "$RL_SHIM_DIR/true"'.format(runner = exec_runner_rel, vfa = vf_args))
     if ctx.attr.expected_config_sha256:
         recipe_lines.append(
             '"{runner}" --verify-autoconf include/config/auto.conf "{sha}" --sync-hint "{hint}" -- "$RL_SHIM_DIR/true"'.format(
@@ -204,6 +207,7 @@ kernel_kconfig = rule(
         "kernel_version": attr.string(default = "6.12.123"),
         "obj_prefix": attr.string(default = "obj"),
         "expected_config_sha256": attr.string(default = ""),
+        "check_fragments": attr.bool(default = True),
         "sync_hint": attr.string(default = "bazel run //:sync"),
         "_recipe_runner": attr.label(
             default = Label("//linux/tools:kbuild_recipe_runner"),

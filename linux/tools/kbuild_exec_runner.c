@@ -141,6 +141,113 @@ static int verify_autoconf_sha256(const char *path, const char *expected_hex, co
     return 0;
 }
 
+
+typedef struct {
+    char *key;
+    char *val;
+} kv_t;
+
+static int verify_kconfig_fragments(const char *dot_config, const char **frags, int n_frags) {
+    FILE *cf = fopen(dot_config, "rb");
+    if (!cf) {
+        fprintf(stderr, "kbuild_exec_runner: cannot open %s for fragment verification\n", dot_config);
+        return 1;
+    }
+    kv_t *kvs = NULL;
+    size_t n_kv = 0, cap_kv = 0;
+    char line[8192];
+    while (fgets(line, sizeof(line), cf)) {
+        size_t l = strlen(line);
+        while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+        char key[512] = "", val[4096] = "";
+        if (strncmp(line, "CONFIG_", 7) == 0) {
+            char *eq = strchr(line, '=');
+            if (!eq) continue;
+            size_t kl = (size_t)(eq - line);
+            if (kl >= sizeof(key)) kl = sizeof(key) - 1;
+            memcpy(key, line, kl); key[kl] = '\0';
+            snprintf(val, sizeof(val), "%s", eq + 1);
+        } else if (strncmp(line, "# CONFIG_", 9) == 0) {
+            const char *suf = strstr(line + 9, " is not set");
+            if (!suf) continue;
+            size_t kl = (size_t)(suf - (line + 2));
+            if (kl >= sizeof(key)) kl = sizeof(key) - 1;
+            memcpy(key, line + 2, kl); key[kl] = '\0';
+            snprintf(val, sizeof(val), "n");
+        } else {
+            continue;
+        }
+        if (n_kv == cap_kv) {
+            cap_kv = cap_kv ? cap_kv * 2 : 512;
+            kvs = realloc(kvs, cap_kv * sizeof(kv_t));
+        }
+        kvs[n_kv].key = strdup(key);
+        kvs[n_kv].val = strdup(val);
+        n_kv++;
+    }
+    fclose(cf);
+
+    int failures = 0;
+    for (int fi = 0; fi < n_frags; fi++) {
+        FILE *ff = fopen(frags[fi], "rb");
+        if (!ff) {
+            fprintf(stderr, "kbuild_exec_runner: cannot open fragment %s\n", frags[fi]);
+            failures++;
+            continue;
+        }
+        int lineno = 0;
+        while (fgets(line, sizeof(line), ff)) {
+            lineno++;
+            size_t l = strlen(line);
+            while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+            if (strstr(line, "# nocheck") != NULL) continue;
+            char want_key[512] = "", want_val[4096] = "";
+            if (strncmp(line, "CONFIG_", 7) == 0) {
+                char *eq = strchr(line, '=');
+                if (!eq) continue;
+                size_t kl = (size_t)(eq - line);
+                if (kl >= sizeof(want_key)) kl = sizeof(want_key) - 1;
+                memcpy(want_key, line, kl); want_key[kl] = '\0';
+                /* Strip trailing inline comment outside quotes if any */
+                snprintf(want_val, sizeof(want_val), "%s", eq + 1);
+            } else if (strncmp(line, "# CONFIG_", 9) == 0) {
+                const char *suf = strstr(line + 9, " is not set");
+                if (!suf) continue;
+                size_t kl = (size_t)(suf - (line + 2));
+                if (kl >= sizeof(want_key)) kl = sizeof(want_key) - 1;
+                memcpy(want_key, line + 2, kl); want_key[kl] = '\0';
+                snprintf(want_val, sizeof(want_val), "n");
+            } else {
+                continue;
+            }
+            /* Look up last occurrence in .config */
+            const char *actual = "<unset>";
+            for (size_t k = 0; k < n_kv; k++) {
+                if (strcmp(kvs[k].key, want_key) == 0) actual = kvs[k].val;
+            }
+            /* Treat unset as "n" for `# CONFIG_X is not set` checks */
+            int ok = (strcmp(want_val, actual) == 0) ||
+                     (strcmp(want_val, "n") == 0 && strcmp(actual, "<unset>") == 0);
+            if (!ok) {
+                fprintf(stderr,
+                    "ERROR: Kconfig fragment option dropped or overridden!\n"
+                    "  Fragment: %s:%d\n"
+                    "  Symbol:   %s\n"
+                    "  Wanted:   %s\n"
+                    "  Actual:   %s\n"
+                    "  Hint:     Fix missing Kconfig dependencies or annotate line with '# nocheck'.\n",
+                    frags[fi], lineno, want_key, want_val, actual);
+                failures++;
+            }
+        }
+        fclose(ff);
+    }
+
+    for (size_t k = 0; k < n_kv; k++) { free(kvs[k].key); free(kvs[k].val); }
+    free(kvs);
+    return failures ? 1 : 0;
+}
+
 static void mkdir_p(const char *path) {
     if (!path || !*path || strcmp(path, ".") == 0) return;
     char tmp[PATH_MAX];
@@ -206,6 +313,8 @@ int main(int argc, char **argv) {
     const char *verify_file = NULL;
     const char *verify_sha = NULL;
     const char *sync_hint = NULL;
+    const char *verify_dot_config = NULL;
+    const char *verify_frags[128]; int n_verify_frags = 0;
     const char *mkdirs[256]; int n_mkdirs = 0;
     const char *shims[256]; int n_shims = 0;
     const char *multicalls[64]; int n_multicalls = 0;
@@ -222,6 +331,8 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--stdin") == 0 && i + 1 < argc) stdin_path = argv[++i];
         else if (strcmp(argv[i], "--verify-autoconf") == 0 && i + 2 < argc) { verify_file = argv[++i]; verify_sha = argv[++i]; }
         else if (strcmp(argv[i], "--sync-hint") == 0 && i + 1 < argc) sync_hint = argv[++i];
+        else if (strcmp(argv[i], "--verify-dot-config") == 0 && i + 1 < argc) verify_dot_config = argv[++i];
+        else if (strcmp(argv[i], "--verify-fragment") == 0 && i + 1 < argc && n_verify_frags < 128) verify_frags[n_verify_frags++] = argv[++i];
         else if (strcmp(argv[i], "--mkdir") == 0 && i + 1 < argc && n_mkdirs < 256) mkdirs[n_mkdirs++] = argv[++i];
         else if (strcmp(argv[i], "--shim") == 0 && i + 1 < argc && n_shims < 256) shims[n_shims++] = argv[++i];
         else if (strcmp(argv[i], "--multicall") == 0 && i + 1 < argc && n_multicalls < 64) multicalls[n_multicalls++] = argv[++i];
@@ -389,6 +500,11 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (verify_dot_config && n_verify_frags > 0) {
+        if (verify_kconfig_fragments(verify_dot_config, verify_frags, n_verify_frags) != 0) {
+            return 1;
+        }
+    }
     if (verify_file && verify_sha && *verify_sha) {
         if (verify_autoconf_sha256(verify_file, verify_sha, sync_hint) != 0) {
             return 1;

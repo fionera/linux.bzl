@@ -18,7 +18,7 @@ import time
 from typing import Any, Dict, List
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from emit_bazel import emit_unified_package
+from emit_bazel import build_compile_commands_manifest_json, emit_unified_package
 from normalize_ir import normalize_trace
 
 
@@ -287,6 +287,8 @@ fi
     # Pre-compile authentic tiny ELF stubs when stub-CC is enabled!
     stub_empty_o = os.path.join(stubs_dir, "empty.o")
     stub_mod_o = os.path.join(stubs_dir, "empty_mod.o")
+    stub_lto_o = os.path.join(stubs_dir, "empty_lto.o")
+    stub_lto_mod_o = os.path.join(stubs_dir, "empty_lto_mod.o")
     stub_vmlinux = os.path.join(stubs_dir, "empty_vmlinux")
     if use_stub_cc:
         os.makedirs(stubs_dir, exist_ok=True)
@@ -303,6 +305,9 @@ fi
         arch_stub_flags = ["-mabi=lp64", "-march=rv64imac"] if cfg["srcarch"] == "riscv" else []
         subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-g", "-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_c, "-o", stub_empty_o], env=stub_env, check=True)
         subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-g", "-O2", "-fno-asynchronous-unwind-tables", "-fomit-frame-pointer", "-c", empty_mod_c, "-o", stub_mod_o], env=stub_env, check=True)
+        if cfg.get("is_clang"):
+            subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-flto=thin", "-O2", "-c", empty_c, "-o", stub_lto_o], env=stub_env, check=True)
+            subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-flto=thin", "-O2", "-c", empty_mod_c, "-o", stub_lto_mod_o], env=stub_env, check=True)
         vm_o = os.path.join(stubs_dir, "empty_vmlinux.o")
         subprocess.run([t_cc] + t_pref + arch_stub_flags + ["-g", "-c", empty_vm_s, "-o", vm_o], env=stub_env, check=True)
         subprocess.run([t_ld, "-o", stub_vmlinux, vm_o, stub_empty_o], env=stub_env, check=True)
@@ -315,6 +320,7 @@ fi
 DEP=""
 IS_C=0
 IS_MOD=0
+IS_LTO=0
 PASS=0
 prev=""
 for a in "$@"; do
@@ -325,6 +331,7 @@ for a in "$@"; do
   case "$a" in
     -c) IS_C=1 ;;
     -DMODULE) IS_MOD=1 ;;
+    -flto|-flto=*) IS_LTO=1 ;;
     -E|-S|-v|--version|-dM) PASS=1 ;;
     -o|-MF) prev="$a" ;;
     -Wp,-MMD,*|-Wp,-MD,*) DEP="${{a#*,*,}}" ;;
@@ -338,7 +345,9 @@ if [ "$PASS" = 1 ] || [ "$IS_C" = 0 ]; then
   exec {shlex.quote(t_cc)} {t_pref_q} "$@"
 fi
 mkdir -p "$(dirname "$OUT")"
-if [ "$IS_MOD" = 1 ]; then
+if [ "$IS_LTO" = 1 ] && [ -f {shlex.quote(stub_lto_o)} ]; then
+  if [ "$IS_MOD" = 1 ]; then cp {shlex.quote(stub_lto_mod_o)} "$OUT"; else cp {shlex.quote(stub_lto_o)} "$OUT"; fi
+elif [ "$IS_MOD" = 1 ]; then
   cp {shlex.quote(stub_mod_o)} "$OUT"
 else
   cp {shlex.quote(stub_empty_o)} "$OUT"
@@ -637,10 +646,12 @@ def main() -> int:
     out_dir = os.path.join(ws_root, spec["out_package"])
     build_path = os.path.join(out_dir, "BUILD.bazel")
     gd_path = os.path.join(out_dir, "graph_data.bzl")
+    cc_path = os.path.join(out_dir, "compile_commands_manifest.json")
+    cc_txt = build_compile_commands_manifest_json(irs)
 
     if args.check:
         ok = True
-        for p, want in ((build_path, build_txt), (gd_path, gd_txt)):
+        for p, want in ((build_path, build_txt), (gd_path, gd_txt), (cc_path, cc_txt)):
             cur = open(p, "r", encoding="utf-8").read() if os.path.exists(p) else ""
             if cur != want:
                 print(f"DRIFT DETECTED: {p} is out of date!", file=sys.stderr)
@@ -652,6 +663,8 @@ def main() -> int:
         f.write(build_txt)
     with open(gd_path, "w", encoding="utf-8") as f:
         f.write(gd_txt)
+    with open(cc_path, "w", encoding="utf-8") as f:
+        f.write(cc_txt)
     print(
         f"[rules_linux sync] emitted {spec['out_package']}/{{BUILD.bazel ({len(build_txt)//1024} KiB), "
         f"graph_data.bzl ({len(gd_txt)//1024} KiB)}} in {time.monotonic()-t_em:.2f}s",

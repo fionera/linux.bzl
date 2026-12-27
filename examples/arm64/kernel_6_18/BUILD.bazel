@@ -198292,6 +198292,7 @@ kernel_gen_action(
     deps = [
         ":t__vmlinux.a",
     ],
+    linux_host = True,
     out_rels = [
         "vmlinux.o",
     ],
@@ -198433,10 +198434,15 @@ kernel_gen_action(
     srctree_anchor = "@linux_6_18//:Makefile",
 )
 
+# Zero-rebuild compile_commands.json manifest
+exports_files(['compile_commands_manifest.json'])
 # Fixed public kernel contract
 kernel_sdk(
     name = "kernel",
     arch = "arm64",
+    bpftool = "@linux_6_18//:bpftool",
+    compile_commands_manifest = ":compile_commands_manifest.json",
+    dtb_headers = ["@linux_6_18//:dtb_headers"],
     dtbs = [
         ":t__arch__arm64__boot__dts__arm__corstone1000-fvp.dtb",
         ":t__arch__arm64__boot__dts__arm__corstone1000-mps3.dtb",

@@ -187433,16 +187433,22 @@ kernel_gen_action(
         ":t__drivers__firmware__efi__libstub__lib.a",
         ":t__vmlinux.a",
     ],
+    linux_host = True,
     out_rels = [
         "vmlinux.o",
     ],
     srctree_anchor = "@linux_6_12//:Makefile",
 )
 
+# Zero-rebuild compile_commands.json manifest
+exports_files(['compile_commands_manifest.json'])
 # Fixed public kernel contract
 kernel_sdk(
     name = "kernel",
     arch = "riscv",
+    bpftool = "@linux_6_12//:bpftool",
+    compile_commands_manifest = ":compile_commands_manifest.json",
+    dtb_headers = ["@linux_6_12//:dtb_headers"],
     dtbs = [
         ":t__arch__riscv__boot__dts__sifive__hifive-unleashed-a00.dtb",
         ":t__arch__riscv__boot__dts__sifive__hifive-unmatched-a00.dtb",

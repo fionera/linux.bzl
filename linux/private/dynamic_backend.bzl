@@ -29,7 +29,7 @@ KernelBackendInfo = provider(
 )
 
 def supports_map_directory(ctx):
-    """Returns True on Bazel 10+ where ctx.actions.map_directory() is available."""
+    """Returns True if Bazel exposes ctx.actions.map_directory (note: experimental on Bazel 9; static Option C is recommended)."""
     return hasattr(ctx.actions, "map_directory")
 
 def _default_image_rel(arch, srcarch):
@@ -45,11 +45,10 @@ def _default_image_rel(arch, srcarch):
 
 def _linux_dynamic_kernel_impl(ctx):
     has_map_dir = supports_map_directory(ctx)
-    if not has_map_dir and not ctx.attr.allow_coarse_fallback:
+    if not ctx.attr.allow_coarse_fallback:
         fail(
-            "linux_dynamic_kernel '{}': Bazel's ctx.actions.map_directory() API is not available in this Bazel version (requires Bazel 10+).\n" +
-            "  - For per-object incremental caching on Bazel 9, use linux_kernel_sync(...) instead.\n" +
-            "  - For zero-sync prototyping on Bazel 9 behind the identical LinuxKernelInfo/KernelSdkInfo contract, set allow_coarse_fallback = True.".format(ctx.label),
+            "linux_dynamic_kernel '{}': coarse Kbuild execution requires allow_coarse_fallback = True.\n" +
+            "  Note: Bazel 9 ctx.actions.map_directory() lacks unused_inputs_list and template_ctx.read(), so per-object builds use linux_kernel_sync(...).".format(ctx.label),
         )
 
     eg_tcs = ctx.exec_groups["linux_host"].toolchains
@@ -298,6 +297,7 @@ def _linux_dynamic_kernel_impl(ctx):
         modules_order = modules_order,
         modules_builtin = modules_builtin,
         modules_builtin_modinfo = modules_builtin_modinfo,
+        modules_builtin_ranges = None,
         dtbs = depset([]),
     )
 
@@ -311,6 +311,7 @@ def _linux_dynamic_kernel_impl(ctx):
         autoconf_h = autoconf_h,
         source_headers = depset(transitive = [t[DefaultInfo].files for t in ctx.attr.source_headers]),
         generated_headers = depset([autoconf_h, auto_conf, kdir_tree]),
+        dtb_headers = depset([]),
         srctree_root = srctree_root,
         objtree_root = objtree_root,
         case_rename_map = {},
@@ -324,6 +325,7 @@ def _linux_dynamic_kernel_impl(ctx):
         modpost = modpost,
         objtool = None,
         resolve_btfids = None,
+        bpftool = ctx.file.bpftool,
         sign_file = ctx.file.sign_file,
         genksyms = None,
         gendwarfksyms = None,
@@ -345,8 +347,8 @@ def _linux_dynamic_kernel_impl(ctx):
     )
 
     backend_info = KernelBackendInfo(
-        backend = "kbuild_tree" if ctx.attr.allow_coarse_fallback else "map_directory",
-        per_object_granularity = not ctx.attr.allow_coarse_fallback,
+        backend = "kbuild_tree",
+        per_object_granularity = False,
         bazel_map_directory_available = has_map_dir,
     )
 
@@ -373,6 +375,7 @@ linux_dynamic_kernel = rule(
         "srctree_anchor": attr.label(allow_single_file = True, mandatory = True),
         "kconfig_conf": attr.label(executable = True, cfg = config.exec("linux_host"), mandatory = True),
         "sign_file": attr.label(allow_single_file = True),
+        "bpftool": attr.label(allow_single_file = True),
         "base_config": attr.string(default = "allnoconfig"),
         "fragments": attr.label_list(allow_files = True, default = []),
         "arch": attr.string(default = "x86_64"),

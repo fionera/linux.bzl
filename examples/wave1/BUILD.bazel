@@ -1,0 +1,103 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load(
+    "//:linux.bzl",
+    "linux_bpf_object",
+    "linux_bpf_skeleton",
+    "linux_cc_headers",
+    "linux_cc_library",
+    "linux_cc_module",
+    "linux_compile_commands",
+    "linux_kernel_gateway",
+    "linux_vmlinux_h",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+# 1. Userspace cc_binary directly consuming linux_uapi_headers via CcInfo (-isystem)!
+cc_binary(
+    name = "uapi_user_prog",
+    srcs = ["uapi_user_prog.c"],
+    deps = ["//examples/x86_64/packaging:uapi_headers_6_12"],
+)
+
+# 2. DDK modularity: linux_cc_headers + linux_cc_library + linux_cc_module + srcversion=
+linux_cc_headers(
+    name = "ddk_api_hdrs",
+    hdrs = ["include/ddk_api.h"],
+    includes = ["include"],
+    local_defines = ["DDK_API_BIAS=1"],
+)
+
+linux_cc_library(
+    name = "ddk_math_lib",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    srcs = ["ddk_math.c"],
+    deps = [":ddk_api_hdrs"],
+)
+
+linux_cc_module(
+    name = "ddk_consumer_mod",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    modname = "ddk_consumer",
+    srcs = ["ddk_consumer.c"],
+    deps = [
+        ":ddk_api_hdrs",
+        ":ddk_math_lib",
+        "//examples/x86_64/ext_mods:ext_mod_a_6_12",
+    ],
+)
+
+# 3. 100% from-source eBPF CO-RE: Phase 3 BTF vmlinux -> vmlinux.h -> .bpf.o -> .skel.h -> userspace cc_binary!
+linux_vmlinux_h(
+    name = "vmlinux_h_6_12",
+    bpftool = "@linux_6_12//:bpftool",
+    kernel = "//examples/phase3/kernel_6_12:kernel",
+)
+
+linux_bpf_object(
+    name = "sample_prog",
+    arch = "x86_64",
+    src = "sample.bpf.c",
+    deps = [
+        ":vmlinux_h_6_12",
+        "@linux_6_12//:libbpf_hdrs",
+    ],
+)
+
+linux_bpf_skeleton(
+    name = "sample_skel",
+    bpf_obj = ":sample_prog",
+    bpftool = "@linux_6_12//:bpftool",
+    skeleton_name = "sample_skel",
+)
+
+cc_binary(
+    name = "bpf_user",
+    srcs = ["bpf_user.c"],
+    deps = [
+        ":sample_skel",
+        "@linux_6_12//:libbpf",
+    ],
+)
+
+# 4. Zero-rebuild compile_commands.json generator for clangd
+linux_compile_commands(
+    name = "compile_commands_6_12",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    modules = [":ddk_consumer_mod"],
+)
+
+# 5. Zero-CLI-flag platform-transition gateways (build x86_64 GCC & arm64 Clang in ONE default bazel build!)
+linux_kernel_gateway(
+    name = "gateway_gcc_6_12",
+    kernel = "//examples/x86_64/kernel_6_12:kernel",
+    platform = "//platforms:linux_x86_64_gcc",
+    variant = "base",
+)
+
+linux_kernel_gateway(
+    name = "gateway_arm64_6_12",
+    kernel = "//examples/arm64/kernel_6_12:kernel",
+    platform = "//platforms:linux_arm64_clang",
+    variant = "base",
+)

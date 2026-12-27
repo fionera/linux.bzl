@@ -1,6 +1,6 @@
 """Zero-sync, zero-shell out-of-tree C/Assembly kernel module rule (Module.symvers, MODVERSIONS, BTF)."""
 
-load("//linux:providers.bzl", "KernelModuleInfo", "KernelSdkInfo")
+load("//linux:providers.bzl", "KernelCompileCommandsInfo", "KernelHeadersInfo", "KernelLibraryInfo", "KernelModuleInfo", "KernelSdkInfo")
 load("//linux/private:reproducibility.bzl", "REPRODUCIBLE_ENV", "relative_path")
 load(
     "//linux/toolchains:cc_adapter.bzl",
@@ -28,19 +28,49 @@ def _linux_cc_module_impl(ctx):
     dep_symvers_sets = [depset([sdk.module_symvers])]
     dep_hdrs_sets = [sdk.source_headers, sdk.generated_headers, depset(ctx.files.hdrs)]
     dep_inc_sets = [depset([relative_path(".", ctx.label.package + "/" + d if ctx.label.package else d) for d in ctx.attr.includes])]
+    dep_def_sets = [depset(ctx.attr.local_defines)]
+    dep_lib_objs = []
+    dep_lib_srcs = []
+    dep_lib_cmds = []
+    dep_cc_frags = []
+    dep_mod_symver_trans = []
 
     for dep in ctx.attr.deps:
-        mi = dep[KernelModuleInfo]
-        if mi.kernel_label != sdk.kernel_label:
-            fail("linux_cc_module '{}': dep '{}' was built against kernel '{}', not '{}'".format(
-                ctx.label,
-                dep.label,
-                mi.kernel_label,
-                sdk.kernel_label,
-            ))
-        dep_symvers_sets.append(mi.transitive_symvers)
-        dep_hdrs_sets.append(mi.hdrs)
-        dep_inc_sets.append(mi.includes)
+        if KernelModuleInfo in dep:
+            mi = dep[KernelModuleInfo]
+            if mi.kernel_label != sdk.kernel_label:
+                fail("linux_cc_module '{}': dep '{}' was built against kernel '{}', not '{}'".format(
+                    ctx.label,
+                    dep.label,
+                    mi.kernel_label,
+                    sdk.kernel_label,
+                ))
+            dep_symvers_sets.append(mi.transitive_symvers)
+            dep_mod_symver_trans.append(mi.transitive_symvers)
+            dep_hdrs_sets.append(mi.hdrs)
+            dep_inc_sets.append(mi.includes)
+        elif KernelLibraryInfo in dep:
+            li = dep[KernelLibraryInfo]
+            if li.kernel_label != sdk.kernel_label:
+                fail("linux_cc_module '{}': dep '{}' was built against kernel '{}', not '{}'".format(
+                    ctx.label,
+                    dep.label,
+                    li.kernel_label,
+                    sdk.kernel_label,
+                ))
+            dep_lib_objs.append(li.objs)
+            dep_lib_srcs.append(li.srcs)
+            dep_lib_cmds.append(li.symver_cmds)
+            dep_hdrs_sets.append(li.hdrs)
+            dep_inc_sets.append(li.includes)
+            dep_def_sets.append(li.local_defines)
+        elif KernelHeadersInfo in dep:
+            hi = dep[KernelHeadersInfo]
+            dep_hdrs_sets.extend([hi.hdrs, hi.textual_hdrs])
+            dep_inc_sets.append(hi.includes)
+            dep_def_sets.append(hi.local_defines)
+        if KernelCompileCommandsInfo in dep:
+            dep_cc_frags.append(dep[KernelCompileCommandsInfo].fragments)
 
     all_hdrs = depset(transitive = dep_hdrs_sets)
     all_inc_dirs = depset(transitive = dep_inc_sets).to_list()
@@ -66,13 +96,14 @@ def _linux_cc_module_impl(ctx):
         user_flags.append("-I" + d)
     if ctx.label.package:
         user_flags.append("-I" + ctx.label.package)
-    for d in ctx.attr.local_defines:
+    for d in depset(transitive = dep_def_sets).to_list():
         user_flags.append("-D" + d)
     user_flags.extend(ctx.attr.copts)
 
     # 1. Compile each .c / .S source as its own Bazel action with unused_inputs_list!
-    obj_files = []
-    symver_cmd_files = []
+    obj_files = depset(transitive = dep_lib_objs).to_list()
+    symver_cmd_files = depset(transitive = dep_lib_cmds).to_list()
+    cc_entries = []
     modver_mode = sdk.modversions_mode
     modver_tool = sdk.gendwarfksyms if modver_mode == "gendwarfksyms" else sdk.genksyms
 
@@ -97,18 +128,18 @@ def _linux_cc_module_impl(ctx):
 
         args = ctx.actions.args()
         args.add("--cc", target_cc.cc)
-        args.add("--out", raw_o.path)
-        args.add("--depfile", depfile.path)
-        args.add("--unused-out", unused_file.path)
+        args.add("--out", raw_o)
+        args.add("--depfile", depfile)
+        args.add("--unused-out", unused_file)
         for k, v in REPRODUCIBLE_ENV.items():
             args.add("--env", k + "=" + v)
         cc_args = ctx.actions.args()
         cc_args.add("--")
         cc_args.add_all(target_cc.cc_prefix_flags)
         cc_args.add_all(tu_flags)
-        cc_args.add("-Wp,-MMD," + depfile.path)
-        cc_args.add("-c", src.path)
-        cc_args.add("-o", raw_o.path)
+        cc_args.add(depfile, format = "-Wp,-MMD,%s")
+        cc_args.add("-c", src)
+        cc_args.add("-o", raw_o)
 
         ctx.actions.run(
             executable = ctx.executable._cc_runner,
@@ -149,12 +180,16 @@ def _linux_cc_module_impl(ctx):
             final_o = raw_o
             obj_files.append(final_o)
 
-        # Optional per-object CONFIG_MODVERSIONS CRC extraction (.cmd #SYMVER)
+        cc_entries.append({
+            "file": src.path,
+            "arguments": [target_cc.cc] + list(target_cc.cc_prefix_flags) + tu_flags + ["-c", src.path, "-o", raw_o.path],
+        })
+        # Always emit .<stem>.o.cmd (source_/deps_ for modpost srcversion=, plus optional MODVERSIONS CRCs)
+        cmd_f = ctx.actions.declare_file(out_dir + "/objs/." + stem + ".o.cmd")
         if modver_mode and modver_tool != None:
-            cmd_f = ctx.actions.declare_file(out_dir + "/objs/." + stem + ".o.cmd")
             sv_lines = [
                 "set -euo pipefail",
-                'printf \'savedcmd_%s := true\\n\' "' + final_o.path + '" > "' + cmd_f.path + '"',
+                'printf \'savedcmd_%s := true\\nsource_%s := %s\\ndeps_%s := %s\\n\' "' + final_o.path + '" "' + final_o.path + '" "' + src.path + '" "' + final_o.path + '" "' + src.path + '" > "' + cmd_f.path + '"',
                 'kbuild-nm "' + final_o.path + '" 2>/dev/null > ._nm.tmp || true',
                 'if grep -q \' __export_symbol_\' ._nm.tmp; then',
             ]
@@ -200,6 +235,12 @@ def _linux_cc_module_impl(ctx):
                 mnemonic = "KernelExtModSymver",
                 progress_message = "SYMVER [M] {}/{}.o ({})".format(modname, stem, modver_mode),
                 use_default_shell_env = False,
+            )
+            symver_cmd_files.append(cmd_f)
+        else:
+            ctx.actions.write(
+                output = cmd_f,
+                content = "savedcmd_{o} := true\nsource_{o} := {s}\ndeps_{o} := {s}\n".format(o = final_o.path, s = src.path),
             )
             symver_cmd_files.append(cmd_f)
 
@@ -250,7 +291,7 @@ def _linux_cc_module_impl(ctx):
     ctx.actions.run(
         executable = ctx.executable._linux_exec_runner,
         tools = [sdk.modpost],
-        inputs = [prelink_o, mod_manifest, mod_order] + obj_files + symver_cmd_files + all_symvers,
+        inputs = depset(direct = [prelink_o, mod_manifest, mod_order] + obj_files + symver_cmd_files + all_symvers + list(ctx.files.srcs), transitive = dep_lib_srcs),
         outputs = [mod_c, out_symvers],
         arguments = [mp_args],
         exec_group = "linux_host",
@@ -366,6 +407,8 @@ def _linux_cc_module_impl(ctx):
     else:
         ko_file = linked_ko
 
+    cc_frag = ctx.actions.declare_file(out_dir + "/compile_commands_frag.json")
+    ctx.actions.write(output = cc_frag, content = json.encode(cc_entries))
     return [
         DefaultInfo(files = depset([ko_file])),
         OutputGroupInfo(
@@ -377,9 +420,12 @@ def _linux_cc_module_impl(ctx):
             modname = modname,
             ko = ko_file,
             symvers = out_symvers,
-            transitive_symvers = depset(direct = [out_symvers], transitive = [d[KernelModuleInfo].transitive_symvers for d in ctx.attr.deps]),
-            hdrs = depset(direct = ctx.files.hdrs, transitive = [d[KernelModuleInfo].hdrs for d in ctx.attr.deps]),
+            transitive_symvers = depset(direct = [out_symvers], transitive = dep_mod_symver_trans),
+            hdrs = depset(direct = ctx.files.hdrs, transitive = [d[KernelModuleInfo].hdrs for d in ctx.attr.deps if KernelModuleInfo in d] + [d[KernelHeadersInfo].hdrs for d in ctx.attr.deps if KernelHeadersInfo in d] + [d[KernelLibraryInfo].hdrs for d in ctx.attr.deps if KernelLibraryInfo in d]),
             includes = depset(transitive = dep_inc_sets),
+        ),
+        KernelCompileCommandsInfo(
+            fragments = depset(direct = [cc_frag], transitive = dep_cc_frags),
         ),
     ]
 
@@ -393,7 +439,7 @@ linux_cc_module = rule(
         "copts": attr.string_list(default = []),
         "local_defines": attr.string_list(default = []),
         "modname": attr.string(default = ""),
-        "deps": attr.label_list(providers = [KernelModuleInfo], default = []),
+        "deps": attr.label_list(default = []),
         "_cc_runner": attr.label(
             default = Label("//linux/tools:kbuild_cc_runner"),
             executable = True,

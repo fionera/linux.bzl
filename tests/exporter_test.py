@@ -9,6 +9,7 @@ RF = os.environ.get("RL_RUNFILES_ROOT", "")
 sys.path.insert(0, os.path.join(RF, "_main", "linux", "exporter"))
 
 import emit_bazel
+import emit_compile_commands
 import emit_rust_project
 import normalize_ir
 import scan_includes
@@ -278,6 +279,31 @@ class ExporterUnitTests(unittest.TestCase):
         b_mono, gd_mono = emit_bazel.emit_unified_package({"clang_base": ir}, "linux_6_12", "//k:sync", split_kconfig=False)
         self.assertNotIn("CONFIG_GROUPS", gd_mono)
         self.assertNotIn("kernel_kconfig_split(", b_mono)
+
+    def test_emit_compile_commands_merges_kernel_and_module(self):
+        with tempfile.TemporaryDirectory() as td:
+            km = os.path.join(td, "km.json")
+            mf = os.path.join(td, "mod.json")
+            with open(km, "w") as f:
+                import json
+                json.dump({
+                    "flag_groups": {"fg_0000": ["-O2", "-I{{SRCTREE}}/include"]},
+                    "units": [{"src_tree": "src", "src_rel": "init/main.c", "out_rel": "init/main.o", "fg": "fg_0000", "extra": []}],
+                }, f)
+            with open(mf, "w") as f:
+                import json
+                json.dump([{"file": "mods/foo.c", "arguments": ["clang", "-O2", "-c", "mods/foo.c"]}], f)
+            entries = emit_compile_commands.build_compile_commands_list({
+                "srctree": "external/linux",
+                "objtree": "bazel-out/k8-fastbuild/bin/k/obj",
+                "cc": "clang",
+                "cc_prefix_flags": ["-resource-dir=rd"],
+                "kernel_manifest": km,
+                "fragment_files": [mf],
+            }, td)
+            self.assertEqual(len(entries), 2)
+            self.assertTrue(any(e["file"].endswith("init/main.c") for e in entries))
+            self.assertTrue(any(e["file"].endswith("mods/foo.c") for e in entries))
 
 if __name__ == "__main__":
     unittest.main()

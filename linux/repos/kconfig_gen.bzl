@@ -73,3 +73,39 @@ linux_flex = rule(
         "@rules_m4//m4:toolchain_type",
     ],
 )
+
+def _linux_bpf_helper_defs_impl(ctx):
+    py_tc = ctx.toolchains["@rules_python//python:toolchain_type"].py3_runtime
+    args = ctx.actions.args()
+    args.add("--stdout", ctx.outputs.out.path)
+    args.add("--")
+    args.add(py_tc.interpreter.path)
+    args.add(ctx.file.script.path)
+    args.add("--header")
+    args.add("--file", ctx.file.bpf_uapi_h.path)
+    ctx.actions.run(
+        executable = ctx.executable._exec_runner,
+        tools = depset([py_tc.interpreter], transitive = [py_tc.files]),
+        inputs = [ctx.file.script, ctx.file.bpf_uapi_h],
+        outputs = [ctx.outputs.out],
+        arguments = [args],
+        mnemonic = "LinuxBpfHelperDefs",
+        progress_message = "Generating bpf_helper_defs.h",
+        use_default_shell_env = False,
+    )
+    return [DefaultInfo(files = depset([ctx.outputs.out]))]
+
+linux_bpf_helper_defs = rule(
+    implementation = _linux_bpf_helper_defs_impl,
+    attrs = {
+        "script": attr.label(allow_single_file = True, mandatory = True),
+        "bpf_uapi_h": attr.label(allow_single_file = True, mandatory = True),
+        "out": attr.output(mandatory = True),
+        "_exec_runner": attr.label(
+            default = Label("//linux/tools:kbuild_exec_runner"),
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+    toolchains = ["@rules_python//python:toolchain_type"],
+)

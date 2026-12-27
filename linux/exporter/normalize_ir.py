@@ -26,6 +26,7 @@ _LINUX_HOST_PREFIXES = (
     "arch/arm64/kernel/pi/",
     "scripts/sign-file",
     "certs/extract-cert",
+    "vmlinux.o",
 )
 
 _ELF_LINK_PREFIXES = (
@@ -1123,6 +1124,7 @@ def normalize_trace(
         "scripts/mod/modpost",
     ]
     for opt in (
+        "modules.builtin.ranges",
         "tools/objtool/objtool",
         "tools/bpf/resolve_btfids/resolve_btfids",
         "scripts/genksyms/genksyms",
