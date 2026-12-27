@@ -36,95 +36,43 @@ _L_ZLIB = str(Label("@zlib//:zlib"))
 _SOURCE_REPO_BUILD = """load("{RULES_CC_BIN}", "cc_binary")
 load("{RULES_CC_LIB}", "cc_library")
 load("{KCONFIG_GEN}", "linux_bison", "linux_bpf_helper_defs", "linux_flex")
+load(
+    ":file_lists.bzl",
+    "ALL_FILES",
+    "BPFTOOL_OPT_SRCS",
+    "DTB_HEADERS",
+    "HEADERS",
+    "KCONFIG_FILES",
+    "KCONFIG_HDRS",
+    "LIBBPF_HDRS",
+    "LIBBPF_SRCS",
+    "TOOLS_UAPI_HDRS",
+    "UAPI_FILES",
+)
 
 package(default_visibility = ["//visibility:public"])
 
-# Export every source file as an individual Bazel target (enabling exact per-object deps)
-exports_files(
-    glob(
-        ["**"],
-        exclude = [
-            "BUILD.bazel",
-            "WORKSPACE",
-            "WORKSPACE.bazel",
-            "REPO.bazel",
-            "scripts/dtc/include-prefixes/**",
-            ".git/**",
-        ],
-        exclude_directories = 1,
-    ),
-)
+# Export every source file as an individual Bazel target (precomputed once at fetch time — zero load-time globs!)
+exports_files(ALL_FILES)
 
 filegroup(
     name = "source",
-    srcs = glob(
-        ["**"],
-        exclude = [
-            "BUILD.bazel",
-            "WORKSPACE",
-            "WORKSPACE.bazel",
-            "REPO.bazel",
-            "scripts/dtc/include-prefixes/**",
-            ".git/**",
-        ],
-        exclude_directories = 1,
-    ),
+    srcs = ALL_FILES,
 )
 
 filegroup(
     name = "headers",
-    srcs = glob(
-        [
-            "**/*.h",
-            "**/*.def",
-            "**/*.tbl",
-            "arch/**/include/**",
-            "include/**",
-        ],
-        exclude = [
-            "scripts/dtc/include-prefixes/**",
-            "tools/**",
-            "samples/**",
-            "Documentation/**",
-        ],
-        exclude_directories = 1,
-    ),
+    srcs = HEADERS,
 )
 
 filegroup(
     name = "dtb_headers",
-    srcs = glob(
-        [
-            "include/dt-bindings/**",
-            "arch/**/boot/dts/**",
-        ],
-        allow_empty = True,
-        exclude = ["scripts/dtc/include-prefixes/**"],
-        exclude_directories = 1,
-    ),
+    srcs = DTB_HEADERS,
 )
 
 filegroup(
     name = "kconfig_files",
-    srcs = glob(
-        [
-            "**/Kconfig*",
-            "Makefile",
-            "Kbuild",
-            "scripts/Kconfig.include",
-            "scripts/*-version.sh",
-            "scripts/pahole-version.sh",
-            "scripts/rustc-version.sh",
-            "scripts/rustc-llvm-version.sh",
-            "scripts/rust_is_available*.sh",
-            "scripts/**",
-            "arch/**/configs/**",
-            "kernel/configs/**",
-        ],
-        allow_empty = True,
-        exclude = ["scripts/dtc/include-prefixes/**"],
-        exclude_directories = 1,
-    ),
+    srcs = KCONFIG_FILES,
 )
 
 # ---------------------------------------------------------------------------
@@ -147,13 +95,7 @@ linux_bison(
 
 cc_library(
     name = "kconfig_hdrs",
-    hdrs = glob(
-        [
-            "scripts/kconfig/*.h",
-            "scripts/include/*.h",
-        ],
-        allow_empty = True,
-    ) + [":kconfig_parser_tab"],
+    hdrs = KCONFIG_HDRS + [":kconfig_parser_tab"],
     includes = [
         "scripts/include",
         "scripts/kconfig",
@@ -162,26 +104,7 @@ cc_library(
 
 filegroup(
     name = "uapi_files",
-    srcs = glob(
-        [
-            "Makefile",
-            "Kbuild",
-            "include/uapi/**",
-            "include/asm-generic/Kbuild",
-            "include/linux/kconfig.h",
-            "arch/**/Makefile*",
-            "arch/**/Kbuild*",
-            "arch/**/include/uapi/**",
-            "arch/**/entry/syscalls/**",
-            "arch/**/tools/syscall*",
-            "arch/**/tools/Makefile",
-            "arch/**/kernel/Makefile.syscalls",
-            "scripts/**",
-        ],
-        allow_empty = True,
-        exclude = ["scripts/dtc/include-prefixes/**"],
-        exclude_directories = 1,
-    ),
+    srcs = UAPI_FILES,
 )
 
 cc_binary(
@@ -246,14 +169,7 @@ linux_bpf_helper_defs(
 
 cc_library(
     name = "tools_uapi_hdrs",
-    hdrs = glob(
-        [
-            "tools/include/**/*.h",
-            "tools/arch/**/include/**/*.h",
-        ],
-        allow_empty = True,
-        exclude_directories = 1,
-    ),
+    hdrs = TOOLS_UAPI_HDRS,
     includes = [
         "tools/include",
         "tools/include/uapi",
@@ -262,15 +178,15 @@ cc_library(
 
 cc_library(
     name = "libbpf_hdrs",
-    hdrs = glob(["tools/lib/bpf/*.h"]) + [":bpf_helper_defs"],
+    hdrs = LIBBPF_HDRS + [":bpf_helper_defs"],
     include_prefix = "bpf",
     strip_include_prefix = "tools/lib/bpf",
 )
 
 cc_library(
     name = "libbpf",
-    srcs = glob(["tools/lib/bpf/*.c"]),
-    hdrs = glob(["tools/lib/bpf/*.h"]),
+    srcs = LIBBPF_SRCS,
+    hdrs = LIBBPF_HDRS,
     copts = [
         "-O2",
         "-D_GNU_SOURCE",
@@ -300,13 +216,7 @@ cc_binary(
         "tools/bpf/bpftool/main.c",
         "tools/bpf/bpftool/main.h",
         "tools/bpf/bpftool/rules_linux_bpftool_cfg.h",
-    ] + glob(
-        [
-            "tools/bpf/bpftool/sign.c",
-            "kernel/bpf/disasm.h",
-        ],
-        allow_empty = True,
-    ),
+    ] + BPFTOOL_OPT_SRCS,
     copts = [
         "-O2",
         "-D_GNU_SOURCE",
@@ -331,6 +241,137 @@ cc_binary(
     ],
 )
 """
+
+
+_ROOT_EXCLUDED_FILES = {
+    "BUILD": True,
+    "BUILD.bazel": True,
+    "WORKSPACE": True,
+    "WORKSPACE.bazel": True,
+    "REPO.bazel": True,
+    "file_lists.bzl": True,
+}
+
+def _fmt_bzl_list(name, items):
+    if not items:
+        return name + " = []\n"
+    return name + " = [\n" + "".join(['    "' + x + '",\n' for x in sorted(items)]) + "]\n"
+
+def _write_precomputed_file_lists(repository_ctx):
+    """Single fetch-time directory walk producing static file_lists.bzl (eliminates all 11 load-time globs)."""
+    all_files = []
+    headers = []
+    dtb_headers = []
+    kconfig_files = []
+    uapi_files = []
+    kconfig_hdrs = []
+    tools_uapi_hdrs = []
+    libbpf_hdrs = []
+    libbpf_srcs = []
+    bpftool_opt_srcs = []
+
+    stack = [("", repository_ctx.path("."))]
+    for _ in range(100000):
+        if not stack:
+            break
+        rel_dir, cur = stack.pop()
+        for child in cur.readdir():
+            bn = child.basename
+            rel = (rel_dir + "/" + bn) if rel_dir else bn
+            if rel == ".git" or rel == "scripts/dtc/include-prefixes":
+                continue
+            if child.is_dir:
+                stack.append((rel, child))
+                continue
+            if not rel_dir and bn in _ROOT_EXCLUDED_FILES:
+                continue
+
+            all_files.append(rel)
+
+            is_arch = rel.startswith("arch/")
+            is_scripts = rel.startswith("scripts/")
+            is_tools = rel.startswith("tools/")
+            is_samples = rel.startswith("samples/")
+            is_docs = rel.startswith("Documentation/")
+
+            # headers: **/*.{h,def,tbl}, arch/**/include/**, include/** (excluding tools/samples/Documentation)
+            if not (is_tools or is_samples or is_docs):
+                if (
+                    bn.endswith(".h") or
+                    bn.endswith(".def") or
+                    bn.endswith(".tbl") or
+                    rel.startswith("include/") or
+                    (is_arch and "/include/" in rel)
+                ):
+                    headers.append(rel)
+
+            # dtb_headers: include/dt-bindings/**, arch/**/boot/dts/**
+            if rel.startswith("include/dt-bindings/") or (is_arch and "/boot/dts/" in rel):
+                dtb_headers.append(rel)
+
+            # kconfig_files: **/Kconfig*, Makefile, Kbuild, scripts/**, arch/**/configs/**, kernel/configs/**
+            if (
+                bn.startswith("Kconfig") or
+                rel == "Makefile" or
+                rel == "Kbuild" or
+                is_scripts or
+                (is_arch and "/configs/" in rel) or
+                rel.startswith("kernel/configs/")
+            ):
+                kconfig_files.append(rel)
+
+            # uapi_files
+            if (
+                rel == "Makefile" or
+                rel == "Kbuild" or
+                rel == "include/asm-generic/Kbuild" or
+                rel == "include/linux/kconfig.h" or
+                rel.startswith("include/uapi/") or
+                is_scripts or
+                (is_arch and (
+                    bn.startswith("Makefile") or
+                    bn.startswith("Kbuild") or
+                    "/include/uapi/" in rel or
+                    "/entry/syscalls/" in rel or
+                    (rel_dir.endswith("/tools") and (bn.startswith("syscall") or bn == "Makefile")) or
+                    rel.endswith("/kernel/Makefile.syscalls")
+                ))
+            ):
+                uapi_files.append(rel)
+
+            # kconfig_hdrs: scripts/kconfig/*.h, scripts/include/*.h
+            if bn.endswith(".h") and (rel_dir == "scripts/kconfig" or rel_dir == "scripts/include"):
+                kconfig_hdrs.append(rel)
+
+            # tools_uapi_hdrs: tools/include/**/*.h, tools/arch/**/include/**/*.h
+            if bn.endswith(".h") and (rel.startswith("tools/include/") or (rel.startswith("tools/arch/") and "/include/" in rel)):
+                tools_uapi_hdrs.append(rel)
+
+            # libbpf_hdrs / libbpf_srcs: tools/lib/bpf/*.{h,c}
+            if rel_dir == "tools/lib/bpf":
+                if bn.endswith(".h"):
+                    libbpf_hdrs.append(rel)
+                elif bn.endswith(".c"):
+                    libbpf_srcs.append(rel)
+
+            # bpftool optional sources
+            if rel == "tools/bpf/bpftool/sign.c" or rel == "kernel/bpf/disasm.h":
+                bpftool_opt_srcs.append(rel)
+
+    content = (
+        '"""Precomputed static source file lists generated once at fetch time (zero load-time globs)."""\n\n' +
+        _fmt_bzl_list("ALL_FILES", all_files) + "\n" +
+        _fmt_bzl_list("HEADERS", headers) + "\n" +
+        _fmt_bzl_list("DTB_HEADERS", dtb_headers) + "\n" +
+        _fmt_bzl_list("KCONFIG_FILES", kconfig_files) + "\n" +
+        _fmt_bzl_list("UAPI_FILES", uapi_files) + "\n" +
+        _fmt_bzl_list("KCONFIG_HDRS", kconfig_hdrs) + "\n" +
+        _fmt_bzl_list("TOOLS_UAPI_HDRS", tools_uapi_hdrs) + "\n" +
+        _fmt_bzl_list("LIBBPF_HDRS", libbpf_hdrs) + "\n" +
+        _fmt_bzl_list("LIBBPF_SRCS", libbpf_srcs) + "\n" +
+        _fmt_bzl_list("BPFTOOL_OPT_SRCS", bpftool_opt_srcs)
+    )
+    repository_ctx.file("file_lists.bzl", content, executable = False)
 
 def _relocate_tools_build_markers(repository_ctx):
     """Relocates tools/**/Build -> Build.linux-bzl so macOS APFS / Windows never treat them as Bazel BUILD files."""
@@ -495,6 +536,7 @@ def _linux_source_repository_impl(repository_ctx):
         '#define PACKAGE "bpftool"\n#define BPFTOOL_VERSION "7.5.0"\n',
         executable = False,
     )
+    _write_precomputed_file_lists(repository_ctx)
     repository_ctx.file(
         "BUILD.bazel",
         _SOURCE_REPO_BUILD.format(
